@@ -10,4 +10,5 @@ pub mod metrics;
 pub mod proc;
 pub mod process;
 pub mod rank;
+pub mod rootkit;
 pub mod suspicious;
