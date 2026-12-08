@@ -37,6 +37,24 @@ list of things this deliberately does not try to do.
   detects processes that go quiet specifically while a monitoring tool is
   running and resume after it closes. Requires a continuously-running
   background logger; see [Monitor-evasion detection](#monitor-evasion-detection).
+- **Persistence-mechanism audit** (`--check-persistence`): for every
+  currently-flagged suspicious process, checks whether its executable path
+  is wired into systemd units, cron, XDG autostart, or shell rc files --
+  closing the loop from "this is running" to "this is how it would survive
+  a reboot".
+- **Push alerting** (`--daemon --alert`): the background logger can
+  actively notify on new HIGH-severity findings instead of only being
+  queryable by hand -- always via syslog/journald (works headless), and
+  optionally via a desktop notification.
+- **Historical trend reporting** (`--report [--since 24h] [--json]`):
+  summarizes the daemon's history retrospectively -- top average CPU/
+  total disk IO by process, a CPU-utilization sparkline, and (the real
+  value-add) suspicious findings for processes that have *already exited*
+  by the time you go looking.
+- **Baseline/anomaly detection** (`--check-new`): flags currently-running
+  processes whose executable path has never appeared in recorded history
+  before, especially when also independently flagged suspicious --
+  generalizes past any hardcoded name list.
 
 ## Example output
 
@@ -79,6 +97,54 @@ I/O, D-state, a masquerading kernel-thread name, and an evasion finding)
 "Monitor-Evasion" sections most of the time, which is the expected, boring
 (and good) result.
 
+### `--report`: retrospective trend summary
+
+This one **is** a real capture (against a quiet, nothing-suspicious
+development machine, with `--daemon` run briefly beforehand to seed the
+log) -- the point was to show genuinely boring, real output, not a
+constructed worst case:
+
+```
+$ culprit --report --since 1h --top 3
+=== Trend Report (last 1h, 4485 records across 8 ticks) ===
+Overall system CPU utilization: ▂▅▁▂▂▂▂▂
+
+--- Top average CPU% ---
+culprit: averaged 1% of total system CPU
+claude: averaged 1% of total system CPU
+kwin_wayland: averaged 1% of total system CPU
+
+--- Top total disk I/O (approximate) ---
+brave: approx 273 KB total over the window
+Discord: approx 81 KB total over the window
+electron: approx 22 KB total over the window
+
+--- Suspicious findings during this window ---
+(none)
+```
+
+### `--check-persistence` and `--check-new`: representative output shape
+
+Neither of these has anything to show on a clean machine (the whole point
+-- a result like this is the common, good case), so the shapes below are
+constructed to show what a hit looks like, built directly from the same
+format strings the real code prints:
+
+```
+$ culprit --check-persistence
+Cross-referencing currently-suspicious processes against autostart mechanisms...
+
+evil (pid 5190) -- /tmp/.hidden/evil
+  -> wired into autostart via systemd (user unit) (~/.config/systemd/user/evil.service)
+  -> wired into autostart via cron (/etc/cron.d/weird)
+
+$ culprit --check-new
+Executable paths never seen before in recorded history:
+
+  evil (pid 5190): /tmp/.hidden/evil [ALSO independently flagged as suspicious -- strong combined signal]
+  update-helper (pid 6002): /opt/vendor/update-helper
+```
+
 ## Install
 
 Not yet published to crates.io. Build from source:
@@ -112,18 +178,31 @@ culprit --analyze-evasion        # read the daemon's history, report evasion fin
 culprit --analyze-evasion --since 6h
 
 culprit --check-hidden           # opt-in, slow: brute-force hidden-process cross-check
+
+culprit --daemon --alert                 # also alert via syslog/journald on new HIGH findings
+culprit --daemon --alert=desktop         # ...and a desktop notification (needs a D-Bus session)
+
+culprit --check-persistence      # cross-reference flagged suspicious paths against autostart
+culprit --report --since 6h      # retrospective trend summary from daemon history
+culprit --report --since 6h --json
+culprit --check-new              # flag never-before-seen executable paths (needs daemon history)
 ```
 
 | Flag | Meaning |
 |---|---|
 | `--oneshot` | Print one snapshot as plain text and exit |
-| `--json` | With `--oneshot`, print JSON instead |
+| `--json` | With `--oneshot`/`--report`, print JSON instead |
 | `--watch-for SECONDS` | Sample across a longer window, then print and exit (cron/scripting) |
 | `--top N` | Entries per ranked section (default 5) |
 | `--daemon` | Run forever as a background history logger |
+| `--alert[=MODE]` | With `--daemon`: opt-in alerting. Bare flag = syslog only; `desktop`/`both` add a desktop notification |
 | `--analyze-evasion` | Report monitor-evasion correlation findings from history |
-| `--since DURATION` | Time window for `--analyze-evasion`, e.g. `24h`, `90m`, `2d` |
+| `--since DURATION` | Time window for `--analyze-evasion`/`--report`, e.g. `24h`, `90m`, `2d` |
 | `--check-hidden` | Opt-in brute-force hidden-process cross-check (not rootkit detection) |
+| `--check-persistence` | Cross-reference currently-suspicious processes against autostart mechanisms |
+| `--report` | Retrospective summary of daemon history (top CPU/IO, suspicious findings, CPU sparkline) |
+| `--check-new` | Flag running processes whose exe path has never appeared in daemon history |
+| `--min-history DURATION` | Minimum history span required before `--check-new` will claim anything (default 24h) |
 | `--history-path PATH` | Override the daemon history log location |
 | `--daemon-interval-ms MS` | Daemon sampling interval (default 2000) |
 | `--retention-hours H` | How long the daemon keeps history before pruning (default 72) |
@@ -182,6 +261,31 @@ antivirus replacement.** Be clear-eyed about these limits:
   requires a minimum of 3 observed episodes specifically to guard against
   that, but with few data points, treat any finding as "worth a closer
   look", not "confirmed".
+- `--check-persistence` only checks systemd units, cron, XDG autostart,
+  and shell rc files -- it does **not** cover every Linux autostart
+  mechanism on every distro (init.d/rc.local scripts, udev rules,
+  binfmt_misc, LD_PRELOAD tricks, polkit/D-Bus activation, container
+  entrypoints, etc). A "no persistence mechanism found" result means
+  exactly that: not found by *these specific checks*, not "this process
+  can't survive a reboot".
+- `--daemon --alert` can only notify you about findings that occur
+  *after* alerting was turned on -- same fundamental limit as evasion
+  detection. It also cannot alert on anything if the daemon itself isn't
+  running, and desktop notifications silently degrade to a log line with
+  no D-Bus session (by design, not a bug) -- `--alert` (syslog) is the
+  channel that actually works unattended/headless/over SSH.
+- `--report`'s "approximate total IO/CPU" figures are estimated from the
+  *average* observed gap between recorded samples, not an exact
+  accounting -- a daemon restart or a suspended/hibernated machine during
+  the window will skew this. Good for "which process hogged the most IO
+  this week", not for anything billing-grade.
+- `--check-new`'s baseline is exactly as good as the daemon's uptime: if
+  the daemon has only been running for a day, a once-a-month cron job's
+  binary will look "new" the first time it runs even though it's
+  completely routine. The minimum-history gate (default 24h) reduces but
+  does not eliminate this; a new path alone is always low-priority
+  information, and only the combination with an independent suspicious
+  finding is meant to be read as a strong signal.
 
 ## Monitor-evasion detection
 
@@ -218,6 +322,38 @@ binary name, it's less likely to already be on a hardcoded evasion
 blocklist the way `top`/`htop`/`ps`/Task Manager are -- a practical, not
 permanent, advantage). Correlation is not causation.
 
+## Push alerting
+
+`culprit --daemon --alert` turns the background logger from passive to
+active:
+
+- **syslog/journald** (always on once `--alert` is passed at all, in any
+  mode): `journalctl -t culprit` will show new HIGH-severity findings as
+  they're first seen. This is the channel that works on a headless server
+  over SSH with no desktop session at all.
+- **Desktop notification** (`--alert=desktop` or `--alert=both`, via
+  standard D-Bus `notify-rust`): an actual popup, for interactive desktop
+  use. If there's no D-Bus session (common on servers/containers/this
+  very sandbox), it degrades to a log line instead of erroring.
+
+Alerts are deduplicated per process *instance* (pid + start time, so a
+later unrelated process reusing the same pid is never silenced by an
+earlier instance's alert) -- you're notified once when a new HIGH finding
+first appears, not every daemon tick for as long as it stays flagged.
+
+## Persistence-mechanism audit
+
+`culprit --check-persistence` takes whatever the suspicious-process
+heuristics already flagged *right now* and asks "how would this survive
+a reboot": it parses `ExecStart=` out of systemd user/system unit files
+(following `*.wants`/`*.requires` enablement symlinks), the time-field-
+stripped command out of `/etc/crontab`/`/etc/cron.d/*`/`crontab -l`,
+`Exec=` out of `~/.config/autostart/*.desktop`, and -- only ever as a
+targeted substring search against a path *already* flagged, never
+generically -- lines in `~/.bashrc`/`~/.profile`/`~/.zshrc` that
+reference it. A suspicious binary wired into one of these is a much
+higher priority than one that isn't (which likely just dies if killed).
+
 ## What's deliberately NOT included
 
 Documented honestly as non-goals, not silently omitted:
@@ -230,11 +366,13 @@ Documented honestly as non-goals, not silently omitted:
   pushing per-process, which Linux doesn't expose cheaply without eBPF
   or netfilter accounting hooks -- out of scope for the "no special
   privileges" design goal.
-- **No historical/logging mode for the resource-ranking data.** The only
-  history culprit keeps is the minimal (comm, cpu%, monitor-presence)
-  log used specifically for evasion correlation -- there's no general
-  "show me a graph of this process's CPU usage over the last week"
-  feature.
+- **No long-term historical graphing/dashboarding.** `--report` gives a
+  retrospective text/JSON summary (top CPU/IO, suspicious findings, a
+  sparkline) over whatever window the daemon's retention keeps (default
+  72h) -- it is deliberately not a Grafana-style time-series database,
+  there's no per-second graph of one process's CPU over a month, and
+  retention is capped specifically so the log stays small and fast to
+  parse, not to preserve months of history.
 - **`/proc/sched_debug` and kernel-module heuristics (Views C and E)**
   from the original hidden-process cross-check design are not
   implemented. Only View A (directory listing) vs View B (brute-force
