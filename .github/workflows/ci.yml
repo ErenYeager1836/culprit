@@ -81,6 +81,6 @@ jobs:
       # have nothing to do with a real bug, but the broader integration
       # tests aren't, so we select narrowly here instead).
       - name: Run Windows-relevant unit tests
-        run: cargo test --lib process_source::
+        run: "cargo test --lib process_source::"
       - name: Run the real Windows ProcessSource integration test
         run: cargo test --test windows_process_source
