@@ -17,6 +17,7 @@ pub mod persistence;
 pub mod proc;
 pub mod process;
 pub mod rank;
+pub mod report;
 pub mod rootkit;
 pub mod suspicious;
 pub mod ui;

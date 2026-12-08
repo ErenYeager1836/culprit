@@ -1,6 +1,6 @@
 use clap::Parser;
 use culprit::cli::{parse_duration_str, Cli};
-use culprit::{daemon, evasion, history, oneshot, persistence, rootkit};
+use culprit::{daemon, evasion, history, oneshot, persistence, report, rootkit};
 use std::collections::HashSet;
 use std::time::Duration;
 
@@ -24,6 +24,11 @@ fn main() {
 
     if cli.check_persistence {
         run_check_persistence();
+        return;
+    }
+
+    if cli.report {
+        run_report(&cli);
         return;
     }
 
@@ -144,6 +149,46 @@ fn run_check_hidden() {
             "\nThis is weak, best-effort evidence, not confirmation. See README for what this \
              check can and cannot catch."
         );
+    }
+}
+
+fn run_report(cli: &Cli) {
+    let path = history_path(cli);
+    let Ok(contents) = std::fs::read_to_string(&path) else {
+        println!(
+            "No daemon history found at {}. Run `culprit --daemon` continuously first \
+             (see README for the included systemd service) and check back later.",
+            path.display()
+        );
+        return;
+    };
+
+    let records = history::parse_log(&contents);
+    let since = parse_duration_str(&cli.since).unwrap_or(Duration::from_secs(24 * 3600));
+    let cutoff = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs().saturating_sub(since.as_secs()))
+        .unwrap_or(0);
+    let records: Vec<_> = records
+        .into_iter()
+        .filter(|r| r.timestamp_secs >= cutoff)
+        .collect();
+
+    let Some(trend) = report::build_report(&records, cli.top) else {
+        println!(
+            "History log exists but has no records in the last {}. Nothing to report yet.",
+            cli.since
+        );
+        return;
+    };
+
+    if cli.json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&trend).unwrap_or_else(|_| "{}".to_string())
+        );
+    } else {
+        println!("{}", report::render_text(&trend, &cli.since));
     }
 }
 
