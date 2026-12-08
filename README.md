@@ -161,7 +161,41 @@ Executable paths never seen before in recorded history:
 
 ## Install
 
-Not yet published to crates.io. Build from source:
+### Download a prebuilt binary (recommended)
+
+Grab the latest release from the
+[Releases page](https://github.com/ErenYeager1836/culprit/releases) --
+no Rust toolchain required:
+
+- **Linux**: `culprit-linux-x86_64.tar.gz` -- contains the `culprit`
+  binary, a `.desktop` file, and the app icon (see
+  [Linux desktop integration](#linux-desktop-integration) below to wire
+  those into your application menu).
+- **Windows**: `culprit-windows-x86_64.zip` -- contains `culprit.exe`.
+
+A `.sha256` checksum file ships alongside each archive.
+
+**Linux runtime requirement, read before downloading**: the binary links
+against GTK3 (used for the system tray icon) regardless of which mode
+you run -- this applies even to `--oneshot`/`--daemon`/the terminal TUI,
+which have nothing to do with the GUI, because dynamic library loading
+happens once at process startup, not per-feature. Most desktop Linux
+installs already have GTK3; a minimal/headless/server image likely
+doesn't and the binary will fail to start with a "cannot open shared
+object file" error until you install it:
+
+```
+sudo apt install libgtk-3-0        # Debian/Ubuntu
+sudo pacman -S gtk3                # Arch
+sudo dnf install gtk3              # Fedora
+```
+
+The tray icon itself additionally soft-depends on
+`libayatana-appindicator` (or `libappindicator`) -- that one degrades
+gracefully if it's missing (no tray icon, everything else still works);
+GTK3 itself does not.
+
+### Build from source
 
 ```
 git clone https://github.com/ErenYeager1836/culprit.git
@@ -176,7 +210,7 @@ cargo build --release
 ./target/release/culprit
 ```
 
-Once published: `cargo install culprit`.
+Not yet published to crates.io; once it is: `cargo install culprit`.
 
 ### Linux desktop integration
 
@@ -314,15 +348,19 @@ Tabs:
 crate) lets the GUI run minimized/in the background, with a right-click
 menu (Show Window / Toggle Daemon / Quit) and an icon badge that tints
 amber/red when a Warning/HIGH suspicious finding is present (the same
-severity logic driving the in-window status dot shown above). Tray setup
-is defensive by design, the same way desktop notifications already are
-in `alert.rs`: if there's no running StatusNotifierWatcher/panel to dock
-into (headless, some window managers, this project's own CI), the tray
-silently doesn't appear and the main window keeps working regardless --
-see `src/gui/tray.rs`'s doc comment for the full honesty note on what was
-and wasn't visually verified in the sandbox this was built in (no real
-desktop panel was available to confirm click-through behavior; the
-degrade-gracefully path *was* exercised for real).
+severity logic driving the in-window status dot shown above). Two
+distinct things to keep straight here: the GTK3 *library* is a hard link
+-time dependency of the binary itself (see [Install](#install) -- if
+it's not installed at all, the whole binary fails to start, in every
+mode, not just `--gui`); a running StatusNotifierWatcher/panel to
+actually *dock the tray icon into* is a separate, runtime-only concern,
+and GTK3 being present but no panel being available (headless, some
+window managers, this project's own CI) is exactly the case that's
+designed to degrade gracefully -- no tray icon, main window keeps working
+regardless. See `src/gui/tray.rs`'s doc comment for the full honesty note
+on what was and wasn't visually verified in the sandbox this was built in
+(no real desktop panel was available to confirm click-through behavior;
+the degrade-gracefully path *was* exercised for real).
 
 **Main window rendering -- also not visually confirmed pixel-for-pixel
 in this sandbox**, in the same spirit as the tray honesty note above:

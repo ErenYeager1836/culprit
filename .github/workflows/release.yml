@@ -1,0 +1,180 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install Linux GUI build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libgtk-3-dev libxkbcommon-dev libwayland-dev \
+            libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
+            libgl1-mesa-dev libegl1-mesa-dev
+      - uses: Swatinem/rust-cache@v2
+      # No Cargo feature flags gate the GUI in this project -- it's part
+      # of the default build (see src/main.rs's --gui dispatch), so a
+      # plain release build already includes it.
+      - name: Build release binary
+        run: cargo build --release
+      - name: Sanity-check the built binary actually runs
+        # Real execution of the just-built artifact, not just a successful
+        # compile -- --oneshot exits on its own, giving a genuine pass/fail
+        # signal distinct from "the build step exited 0".
+        run: |
+          ./target/release/culprit --oneshot --top 3
+          ./target/release/culprit --help
+      - name: Package
+        run: |
+          set -euo pipefail
+          STAGE="dist/culprit-linux-x86_64"
+          mkdir -p "$STAGE/icons/hicolor/scalable/apps"
+          cp target/release/culprit "$STAGE/"
+          cp packaging/culprit.desktop "$STAGE/"
+          cp assets/icons/hicolor/scalable/apps/culprit.svg "$STAGE/icons/hicolor/scalable/apps/"
+          cp LICENSE README.md "$STAGE/"
+          cd dist
+          tar czf culprit-linux-x86_64.tar.gz culprit-linux-x86_64
+          sha256sum culprit-linux-x86_64.tar.gz > culprit-linux-x86_64.tar.gz.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: culprit-linux-x86_64
+          path: |
+            dist/culprit-linux-x86_64.tar.gz
+            dist/culprit-linux-x86_64.tar.gz.sha256
+          if-no-files-found: error
+
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build release binary
+        run: cargo build --release
+      - name: Package
+        shell: pwsh
+        run: |
+          $stage = "dist/culprit-windows-x86_64"
+          New-Item -ItemType Directory -Path $stage -Force | Out-Null
+          Copy-Item target/release/culprit.exe $stage/
+          Copy-Item LICENSE $stage/
+          Copy-Item README.md $stage/
+          Compress-Archive -Path $stage -DestinationPath dist/culprit-windows-x86_64.zip
+          Get-FileHash dist/culprit-windows-x86_64.zip -Algorithm SHA256 |
+            ForEach-Object { "$($_.Hash.ToLower())  culprit-windows-x86_64.zip" } |
+            Out-File -Encoding ascii dist/culprit-windows-x86_64.zip.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: culprit-windows-x86_64
+          path: |
+            dist/culprit-windows-x86_64.zip
+            dist/culprit-windows-x86_64.zip.sha256
+          if-no-files-found: error
+
+  release:
+    needs: [build-linux, build-windows]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+      - name: List downloaded artifacts
+        run: ls -la artifacts
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            artifacts/culprit-linux-x86_64.tar.gz
+            artifacts/culprit-linux-x86_64.tar.gz.sha256
+            artifacts/culprit-windows-x86_64.zip
+            artifacts/culprit-windows-x86_64.zip.sha256
+          body: |
+            ## culprit ${{ github.ref_name }}
+
+            A single-binary tool that answers "which process is actually
+            responsible for your system being slow right now" -- native GUI,
+            terminal TUI, and scriptable CLI sharing one core library.
+
+            ### What's included
+
+            - Resource ranking: live top CPU / disk I/O / memory, plus a
+              D-state (blocked-process) callout (Linux)
+            - Suspicious-process heuristics: deleted executables, name/path
+              masquerade, staging-location detection, known miner names,
+              sustained-CPU + mining-port correlation -- severity-scored,
+              always phrased as "Possible", never a verdict (Linux only)
+            - Monitor-evasion correlation via a background daemon + history
+              log (Linux only)
+            - Best-effort hidden-process cross-check, `--check-hidden`
+              (Linux only, **not** rootkit detection)
+            - Persistence-mechanism audit against systemd units, cron, XDG
+              autostart, and shell rc files (Linux only)
+            - Push alerting via syslog/journald and/or desktop notifications
+            - Historical trend reporting from daemon history (`--report`)
+            - Baseline/anomaly detection for never-before-seen executable
+              paths (`--check-new`)
+            - Prometheus metrics export (`--serve-metrics`)
+            - Native desktop GUI (`--gui`, built with egui/eframe) with a
+              system tray icon, alongside the existing TUI/CLI
+            - Windows: core CPU/memory/disk-IO ranking via the GUI
+              (`sysinfo`-backed); everything else above remains Linux-only
+              in this release
+
+            ### Honest limitations (see the README for the full, per-feature
+            breakdown)
+
+            - This is a heuristic, userspace-only tool -- not an EDR
+              product, not an antivirus, not a rootkit scanner.
+            - Windows support is core-ranking-only: no suspicious-process
+              heuristics, persistence audit, monitor-evasion daemon,
+              hidden-process check, or syslog alerting on Windows yet.
+            - No macOS support.
+            - **Linux runtime dependency on GTK3**: this binary links
+              against GTK3 (for the system tray icon) regardless of which
+              mode you run -- even `--oneshot`/`--daemon`/TUI-only usage
+              needs GTK3's shared libraries installed, because dynamic
+              linking happens at process startup, not per-feature. Most
+              mainstream desktop Linux installs already have it; a
+              minimal/headless server image likely doesn't and will need
+              e.g. `apt install libgtk-3-0` / `pacman -S gtk3` /
+              `dnf install gtk3` before the binary will even start. The
+              tray icon itself additionally soft-depends on
+              `libayatana-appindicator` (or `libappindicator`), which
+              degrades gracefully if absent (no tray icon, everything else
+              still works) -- GTK3 itself does not degrade gracefully.
+            - No AppImage is attached to this release; the build tooling
+              for one wasn't available to produce and verify it. See the
+              README's packaging section for the documented build command.
+
+            ### Downloads
+
+            - `culprit-linux-x86_64.tar.gz` -- binary + `.desktop` file +
+              icon, built **and executed** (`--oneshot`, `--help`) on
+              `ubuntu-latest` as part of this release build.
+            - `culprit-windows-x86_64.zip` -- binary, built and its test
+              suite run on `windows-latest` CI. **Not executed on real
+              Windows** as part of producing this release (no Windows
+              machine available to the process that built it) -- the CI
+              job compiling and testing it is real evidence it works, but
+              is not the same as a human running it on Windows.
+            - `.sha256` files alongside each archive for integrity
+              verification.
+
+            Full feature documentation, architecture notes, and every
+            honesty caveat: see the
+            [README](https://github.com/${{ github.repository }}/blob/main/README.md).
+          draft: false
+          prerelease: false

@@ -54,3 +54,4 @@ sysinfo = "0.30"
 [profile.release]
 opt-level = 3
 lto = true
+strip = true
