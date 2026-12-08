@@ -4,6 +4,7 @@
 //! terminal) and a thin `main.rs` binary that wires the library up to a CLI.
 
 pub mod alert;
+pub mod baseline;
 pub mod cli;
 pub mod collector;
 pub mod daemon;

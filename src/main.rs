@@ -1,6 +1,6 @@
 use clap::Parser;
 use culprit::cli::{parse_duration_str, Cli};
-use culprit::{daemon, evasion, history, oneshot, persistence, report, rootkit};
+use culprit::{baseline, daemon, evasion, history, oneshot, persistence, report, rootkit};
 use std::collections::HashSet;
 use std::time::Duration;
 
@@ -29,6 +29,11 @@ fn main() {
 
     if cli.report {
         run_report(&cli);
+        return;
+    }
+
+    if cli.check_new {
+        run_check_new(&cli);
         return;
     }
 
@@ -189,6 +194,73 @@ fn run_report(cli: &Cli) {
         );
     } else {
         println!("{}", report::render_text(&trend, &cli.since));
+    }
+}
+
+fn run_check_new(cli: &Cli) {
+    let path = history_path(cli);
+    let Ok(contents) = std::fs::read_to_string(&path) else {
+        println!(
+            "No daemon history found at {}. Run `culprit --daemon` continuously first \
+             (see README for the included systemd service) -- --check-new needs an \
+             accumulated baseline to compare against, so this will take time to become useful.",
+            path.display()
+        );
+        return;
+    };
+    let history_records = history::parse_log(&contents);
+
+    let min_history =
+        parse_duration_str(&cli.min_history).unwrap_or(Duration::from_secs(24 * 3600));
+    let params = baseline::BaselineParams {
+        min_history,
+        ..baseline::BaselineParams::default()
+    };
+
+    // A real two-sample snapshot so the suspicious-process heuristics
+    // have something to evaluate, same as --oneshot/--check-persistence.
+    let snapshot = oneshot::take_snapshot(Duration::from_secs(1));
+    let suspicious_pids: HashSet<i32> = snapshot.suspicious.iter().map(|f| f.pid).collect();
+
+    match baseline::check_new_binaries(
+        &history_records,
+        &snapshot.metrics,
+        &suspicious_pids,
+        &params,
+    ) {
+        Err(insufficient) => {
+            println!(
+                "Not enough history yet to make a 'never seen before' claim: observed {:.1}h \
+                 of history across {} distinct samples (need at least {:.1}h and {} samples). \
+                 Keep `culprit --daemon` running and check back later.",
+                insufficient.observed_span_secs as f64 / 3600.0,
+                insufficient.distinct_samples,
+                insufficient.required_span_secs as f64 / 3600.0,
+                insufficient.required_samples
+            );
+        }
+        Ok(findings) if findings.is_empty() => {
+            println!(
+                "No currently-running process has an executable path absent from recorded \
+                 history. This means nothing new showed up against the baseline -- not proof \
+                 nothing is wrong, just nothing novel by this specific signal."
+            );
+        }
+        Ok(findings) => {
+            println!("Executable paths never seen before in recorded history:\n");
+            for f in &findings {
+                let marker = if f.also_suspicious {
+                    " [ALSO independently flagged as suspicious -- strong combined signal]"
+                } else {
+                    ""
+                };
+                println!("  {} (pid {}): {}{marker}", f.comm, f.pid, f.exe_path);
+            }
+            println!(
+                "\nA new path alone is routine (every software update/install produces one); \
+                 treat entries without the combined-signal marker as low priority."
+            );
+        }
     }
 }
 
