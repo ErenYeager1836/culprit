@@ -33,6 +33,14 @@ pub fn read_socket_inodes(pid: i32) -> Vec<u64> {
     out
 }
 
+/// Was `/proc/[pid]/fd` readable at all? Used to distinguish "this pid's fd
+/// table genuinely has no sockets" from "we don't have permission to know"
+/// when cross-checking for orphan sockets -- the latter must never be
+/// silently treated as the former.
+pub fn fd_dir_accessible(pid: i32) -> bool {
+    std::fs::read_dir(format!("/proc/{pid}/fd")).is_ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
