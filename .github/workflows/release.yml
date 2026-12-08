@@ -95,6 +95,8 @@ jobs:
       - name: List downloaded artifacts
         run: ls -la artifacts
       - uses: softprops/action-gh-release@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
           files: |
             artifacts/culprit-linux-x86_64.tar.gz
