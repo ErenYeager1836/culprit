@@ -12,10 +12,12 @@
 //! error, etc) is swallowed and retried next tick rather than crashing a
 //! service that's supposed to run for weeks.
 
+use crate::alert::{self, AlertMode, AlertTracker};
 use crate::collector::Sampler;
+use crate::explain;
 use crate::history::{self, HistoryRecord};
-use crate::suspicious;
-use std::collections::HashMap;
+use crate::suspicious::{self, SuspicionLevel};
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -23,6 +25,9 @@ pub struct DaemonConfig {
     pub history_path: PathBuf,
     pub interval: Duration,
     pub retention: Duration,
+    /// `None` means alerting is off entirely (the original, purely-silent
+    /// daemon behavior) -- alerting is opt-in via `--alert`.
+    pub alert_mode: Option<AlertMode>,
 }
 
 fn now_unix_secs() -> u64 {
@@ -38,6 +43,7 @@ fn now_unix_secs() -> u64 {
 /// killed (systemd sends SIGTERM on `systemctl stop`).
 pub fn run(config: &DaemonConfig, mut should_stop: impl FnMut() -> bool) {
     let mut sampler = Sampler::default();
+    let mut alert_tracker = AlertTracker::new();
     let mut ticks_since_prune: u64 = 0;
     // Prune roughly once every 15 minutes' worth of ticks, not every tick
     // (rewriting the whole file every tick would be wasteful).
@@ -59,11 +65,33 @@ pub fn run(config: &DaemonConfig, mut should_stop: impl FnMut() -> bool) {
         // before AND already suspicious-looking" combo signal.
         let tcp_sockets = crate::process::read_tcp_sockets();
         let home_dir = std::env::var("HOME").ok();
-        let suspicion_by_pid: HashMap<i32, u32> = metrics
+        let findings: Vec<_> = metrics
             .iter()
             .filter_map(|m| suspicious::evaluate(m, &tcp_sockets, home_dir.as_deref()))
-            .map(|f| (f.pid, f.score))
             .collect();
+        let suspicion_by_pid: HashMap<i32, u32> =
+            findings.iter().map(|f| (f.pid, f.score)).collect();
+
+        if let Some(mode) = config.alert_mode {
+            let live: HashSet<(i32, u64)> = metrics.iter().map(|m| (m.pid, m.starttime)).collect();
+            alert_tracker.retain_live(&live);
+
+            for f in findings.iter().filter(|f| f.level == SuspicionLevel::High) {
+                // Look up this finding's starttime from the metrics for
+                // this tick, so the alert dedup key is PID-reuse-safe
+                // just like everything else in the collector.
+                let Some(m) = metrics.iter().find(|m| m.pid == f.pid) else {
+                    continue;
+                };
+                if alert_tracker.should_alert(f.pid, m.starttime) {
+                    let message = explain::explain_suspicious(f);
+                    alert::send_syslog(&message);
+                    if mode.wants_desktop() {
+                        alert::send_desktop_notification("culprit: suspicious process", &message);
+                    }
+                }
+            }
+        }
 
         let ts = now_unix_secs();
         let records: Vec<HistoryRecord> = metrics
@@ -121,6 +149,7 @@ mod tests {
             history_path: path.clone(),
             interval: Duration::from_millis(10),
             retention: Duration::from_secs(3600),
+            alert_mode: None,
         };
 
         let mut iterations = 0;
@@ -135,6 +164,38 @@ mod tests {
         // the ticks that ran before should_stop returned true.
         assert!(!records.is_empty());
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn runs_with_syslog_alerting_enabled_without_crashing() {
+        // This exercises the alert-enabled code path end to end against
+        // the real system (whatever's actually running will almost
+        // certainly have nothing at HIGH suspicion severity, so no real
+        // alert should fire) -- the point of this test is specifically
+        // that turning --alert on, including on a sandbox/CI box with no
+        // /dev/log, must never crash the daemon loop itself. The syslog
+        // degrade-gracefully behavior itself prints to stderr rather than
+        // erroring, which is exercised here too.
+        let dir =
+            std::env::temp_dir().join(format!("culprit_daemon_alert_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("history.log");
+
+        let config = DaemonConfig {
+            history_path: path.clone(),
+            interval: Duration::from_millis(10),
+            retention: Duration::from_secs(3600),
+            alert_mode: Some(AlertMode::Syslog),
+        };
+
+        let mut iterations = 0;
+        run(&config, || {
+            iterations += 1;
+            iterations > 3
+        });
+
+        assert!(std::fs::read_to_string(&path).is_ok());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -41,12 +41,16 @@ fn run_daemon(cli: &Cli) {
         history_path: history_path(cli),
         interval: Duration::from_millis(cli.daemon_interval_ms),
         retention: Duration::from_secs(cli.retention_hours * 3600),
+        alert_mode: cli.alert,
     };
     eprintln!(
-        "culprit --daemon: logging to {} every {}ms (retention: {}h)",
+        "culprit --daemon: logging to {} every {}ms (retention: {}h, alert: {})",
         config.history_path.display(),
         cli.daemon_interval_ms,
-        cli.retention_hours
+        cli.retention_hours,
+        cli.alert
+            .map(|m| format!("{m:?}"))
+            .unwrap_or_else(|| "off".to_string())
     );
     daemon::run(&config, || false);
 }

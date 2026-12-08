@@ -1,6 +1,7 @@
 //! Command-line argument parsing and the small "since" duration parser
 //! used by `--analyze-evasion --since`.
 
+use crate::alert::AlertMode;
 use clap::Parser;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -64,6 +65,33 @@ pub struct Cli {
     /// How long to retain daemon history before pruning, in hours.
     #[arg(long, default_value_t = 72)]
     pub retention_hours: u64,
+
+    /// Opt-in: with --daemon, actively alert on new HIGH-severity
+    /// suspicious findings instead of only logging silently. Bare
+    /// `--alert` defaults to syslog/journald only (works headless); pass
+    /// `--alert=desktop` or `--alert=both` to also show a desktop
+    /// notification (requires a D-Bus session).
+    #[arg(long, value_enum, num_args = 0..=1, default_missing_value = "syslog")]
+    pub alert: Option<AlertMode>,
+
+    /// Cross-reference already-flagged suspicious processes against
+    /// systemd units, cron, XDG autostart, and shell rc files, then exit.
+    #[arg(long)]
+    pub check_persistence: bool,
+
+    /// Summarize the daemon's history log over a time window, then exit.
+    #[arg(long)]
+    pub report: bool,
+
+    /// Flag currently-running processes whose executable path has never
+    /// appeared in the daemon's recorded history before, then exit.
+    #[arg(long)]
+    pub check_new: bool,
+
+    /// Minimum observed history span required before --check-new will
+    /// make a "never seen before" claim at all.
+    #[arg(long, default_value = "24h")]
+    pub min_history: String,
 }
 
 /// Parse a duration string like "24h", "90m", "2d", "30s" into a
