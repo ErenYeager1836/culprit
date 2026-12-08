@@ -55,6 +55,12 @@ list of things this deliberately does not try to do.
   processes whose executable path has never appeared in recorded history
   before, especially when also independently flagged suspicious --
   generalizes past any hardcoded name list.
+- **Prometheus metrics export** (`--serve-metrics [addr]`): a minimal,
+  hand-rolled HTTP server (plain `std::net`, no web framework at all)
+  exposing current per-process CPU/memory/IO/blocked-state as Prometheus
+  text-format metrics, so an existing monitoring stack can scrape
+  `culprit` like anything else -- this is what makes it usable as real
+  ops tooling, not just a personal CLI.
 
 ## Example output
 
@@ -186,6 +192,9 @@ culprit --check-persistence      # cross-reference flagged suspicious paths agai
 culprit --report --since 6h      # retrospective trend summary from daemon history
 culprit --report --since 6h --json
 culprit --check-new              # flag never-before-seen executable paths (needs daemon history)
+
+culprit --serve-metrics                      # Prometheus exporter on 127.0.0.1:9898/metrics
+culprit --serve-metrics=0.0.0.0:9898          # ...on a specific address/port
 ```
 
 | Flag | Meaning |
@@ -206,6 +215,7 @@ culprit --check-new              # flag never-before-seen executable paths (need
 | `--history-path PATH` | Override the daemon history log location |
 | `--daemon-interval-ms MS` | Daemon sampling interval (default 2000) |
 | `--retention-hours H` | How long the daemon keeps history before pruning (default 72) |
+| `--serve-metrics[=ADDR]` | Serve Prometheus text-format metrics over HTTP and run forever (default `127.0.0.1:9898`) |
 
 ## Suspicious-process heuristics: what they catch and what they don't
 
@@ -340,6 +350,45 @@ Alerts are deduplicated per process *instance* (pid + start time, so a
 later unrelated process reusing the same pid is never silenced by an
 earlier instance's alert) -- you're notified once when a new HIGH finding
 first appears, not every daemon tick for as long as it stays flagged.
+
+## Prometheus metrics export
+
+`culprit --serve-metrics` is a genuine (if deliberately tiny) HTTP
+server -- not a mock, not a wrapper around a web framework, just
+`std::net::TcpListener` parsing enough of an HTTP GET request to respond
+to `/metrics`. It's single-threaded and blocking by design: a Prometheus
+scrape every 15-60 seconds has no need for concurrent connection
+handling, and every scrape triggers exactly one fresh sample, so the
+rates reported are the deltas *since the last scrape* -- a natural fit
+for Prometheus's pull model that needs no background thread or shared
+state at all.
+
+Real captured output (`curl http://127.0.0.1:9898/metrics` against a
+quiet dev machine, second scrape so cpu% has a delta to report):
+
+```
+# HELP culprit_process_cpu_percent Percent of total system CPU capacity used by this process (not per-core).
+# TYPE culprit_process_cpu_percent gauge
+culprit_process_cpu_percent{pid="1",comm="systemd"} 0.0000
+culprit_process_cpu_percent{pid="2",comm="kthreadd"} 0.0000
+...
+# HELP culprit_process_rss_bytes Resident memory in bytes.
+# TYPE culprit_process_rss_bytes gauge
+culprit_process_rss_bytes{pid="702",comm="Sonarr"} 104837120
+...
+# HELP culprit_process_blocked 1 if this process is currently in D-state (uninterruptible sleep), else 0.
+# TYPE culprit_process_blocked gauge
+culprit_process_blocked{pid="1",comm="systemd"} 0
+```
+
+Metric families: `culprit_process_cpu_percent`, `culprit_process_rss_bytes`,
+`culprit_process_read_bytes_per_second`, `culprit_process_write_bytes_per_second`,
+`culprit_process_blocked` -- each labeled `pid` and `comm`. The
+suspicious-process/evasion/persistence findings are **not** exported as
+metrics in this version; `/metrics` only covers the core resource
+rankings. No TLS, no authentication -- bind it to `127.0.0.1` unless
+you've put it behind something that provides both; the default address
+already does this.
 
 ## Persistence-mechanism audit
 

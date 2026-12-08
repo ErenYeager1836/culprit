@@ -92,6 +92,12 @@ pub struct Cli {
     /// make a "never seen before" claim at all.
     #[arg(long, default_value = "24h")]
     pub min_history: String,
+
+    /// Serve current rankings as Prometheus text-format metrics over
+    /// HTTP and run forever. Bare flag defaults to 127.0.0.1:9898; pass
+    /// an explicit address/port to override (e.g. --serve-metrics=0.0.0.0:9898).
+    #[arg(long, num_args = 0..=1, default_missing_value = "127.0.0.1:9898")]
+    pub serve_metrics: Option<String>,
 }
 
 /// Parse a duration string like "24h", "90m", "2d", "30s" into a

@@ -37,6 +37,14 @@ fn main() {
         return;
     }
 
+    if let Some(addr) = &cli.serve_metrics {
+        if let Err(e) = culprit::serve::run(addr) {
+            eprintln!("culprit --serve-metrics: failed to start server on {addr}: {e}");
+            std::process::exit(1);
+        }
+        return;
+    }
+
     if cli.oneshot || cli.watch_for.is_some() || cli.json {
         run_oneshot(&cli);
         return;
