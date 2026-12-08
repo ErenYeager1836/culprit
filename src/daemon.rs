@@ -139,6 +139,12 @@ pub fn run(config: &DaemonConfig, mut should_stop: impl FnMut() -> bool) {
 mod tests {
     use super::*;
 
+    // Relies on the real /proc-backed Sampler actually finding at least
+    // our own test process -- meaningful only on Linux (on any other
+    // platform the daemon's loop still runs and doesn't crash, it just
+    // has nothing real to sample, which `runs_with_syslog_alerting...`
+    // below already covers without depending on finding real data).
+    #[cfg(target_os = "linux")]
     #[test]
     fn runs_a_bounded_number_of_ticks_and_writes_history() {
         let dir = std::env::temp_dir().join(format!("culprit_daemon_test_{}", std::process::id()));

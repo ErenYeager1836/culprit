@@ -3,13 +3,13 @@ name = "culprit"
 version = "0.1.0"
 edition = "2021"
 authors = ["Eren Yeager <erenyeager1836@users.noreply.github.com>"]
-description = "A Linux CLI/TUI that tells you which process is actually responsible for your system being slow right now, and flags processes behaving suspiciously (hidden/evasive software, crypto-miner patterns)."
+description = "Which process is actually responsible for your system being slow right now -- native GUI, TUI, and CLI (Linux: full suspicious-process/persistence/evasion detection; Windows: core CPU/memory/IO ranking)."
 license = "MIT"
 readme = "README.md"
 repository = "https://github.com/ErenYeager1836/culprit"
 homepage = "https://github.com/ErenYeager1836/culprit"
-keywords = ["linux", "proc", "monitoring", "cli", "tui"]
-categories = ["command-line-utilities", "os::linux-apis"]
+keywords = ["linux", "proc", "monitoring", "gui", "tui"]
+categories = ["command-line-utilities", "gui", "os::linux-apis"]
 rust-version = "1.75"
 
 [[bin]]
@@ -24,7 +24,32 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 libc = "0.2"
 notify-rust = "4"
+eframe = "0.27.2"
+egui = "0.27.2"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# tray-icon's Linux backend is GTK-based; we need to drive gtk::init()
+# and pump its event loop ourselves since eframe/winit owns the main
+# event loop instead of GTK. The "gtk" Cargo feature is Linux-specific
+# too, so tray-icon itself is split per-target below rather than living
+# in the universal [dependencies] with a feature flag that would be
+# wrong on Windows.
+tray-icon = { version = "0.24.2", default-features = false, features = ["gtk"] }
+gtk = "0.18"
+# Unix-domain-socket-based; this crate does not support Windows at all,
+# so it's a Linux-only dependency, not just a Linux-only code path.
 syslog = "6"
+
+[target.'cfg(not(target_os = "linux"))'.dependencies]
+# tray-icon's own built-in Windows backend needs none of the Linux-only
+# feature flags above.
+tray-icon = "0.24.2"
+
+[target.'cfg(target_os = "windows")'.dependencies]
+# Windows core-ranking data source (see src/process_source.rs) --
+# process enumeration/CPU%/memory/disk-IO via sysinfo rather than
+# hand-rolled WinAPI calls.
+sysinfo = "0.30"
 
 [profile.release]
 opt-level = 3

@@ -98,6 +98,10 @@ pub struct Cli {
     /// an explicit address/port to override (e.g. --serve-metrics=0.0.0.0:9898).
     #[arg(long, num_args = 0..=1, default_missing_value = "127.0.0.1:9898")]
     pub serve_metrics: Option<String>,
+
+    /// Launch the native desktop GUI instead of the terminal TUI.
+    #[arg(long)]
+    pub gui: bool,
 }
 
 /// Parse a duration string like "24h", "90m", "2d", "30s" into a

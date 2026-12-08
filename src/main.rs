@@ -50,6 +50,14 @@ fn main() {
         return;
     }
 
+    if cli.gui {
+        if let Err(e) = culprit::gui::run() {
+            eprintln!("culprit --gui: failed to start: {e}");
+            std::process::exit(1);
+        }
+        return;
+    }
+
     culprit::ui::run(cli.top);
 }
 
@@ -132,6 +140,16 @@ fn run_analyze_evasion(cli: &Cli) {
     }
 }
 
+#[cfg(not(target_os = "linux"))]
+fn run_check_hidden() {
+    eprintln!(
+        "culprit --check-hidden: not supported on this platform yet (it's built on Linux's \
+         kill(pid, 0)-vs-/proc-listing cross-check, which has no Windows equivalent in this \
+         version). See README's \"Windows support\" section."
+    );
+}
+
+#[cfg(target_os = "linux")]
 fn run_check_hidden() {
     println!("Running best-effort hidden-process cross-check (View A vs View B)...");
     println!("This is NOT rootkit detection -- see README for what it can and cannot catch.\n");

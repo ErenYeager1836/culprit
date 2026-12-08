@@ -81,6 +81,7 @@ impl AlertTracker {
 /// panics or propagates an error that would take the daemon down --  a
 /// missing `/dev/log` (common in minimal containers/sandboxes) degrades
 /// to an stderr line instead.
+#[cfg(target_os = "linux")]
 pub fn send_syslog(message: &str) {
     use syslog::{Facility, Formatter3164};
     let formatter = Formatter3164 {
@@ -99,6 +100,20 @@ pub fn send_syslog(message: &str) {
             eprintln!("culprit --daemon: no syslog available ({e}); alert was: {message}");
         }
     }
+}
+
+/// Non-Linux stub: syslog is a Unix-domain-socket concept with no
+/// Windows equivalent (Windows Event Log would be the real channel
+/// there, and is explicitly deferred -- see README's Windows support
+/// section). Keeping this function's signature identical across
+/// platforms means every caller (including the GUI's alert-firing glue
+/// in `gui/state.rs`) needs no platform-specific branching of its own.
+#[cfg(not(target_os = "linux"))]
+pub fn send_syslog(message: &str) {
+    eprintln!(
+        "culprit: syslog alerting is Linux-only in this version (not yet implemented for this \
+         platform -- Windows Event Log would be the real channel here); alert was: {message}"
+    );
 }
 
 /// Show a desktop notification. Never panics: no D-Bus session (headless/

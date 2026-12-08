@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=culprit
+GenericName=System Process Monitor
+Comment=Find out which process is actually responsible for your system being slow right now
+Exec=culprit --gui
+Icon=culprit
+Terminal=false
+Categories=System;Monitor;Utility;
+Keywords=process;monitor;cpu;memory;disk;top;htop;performance;
+StartupNotify=true

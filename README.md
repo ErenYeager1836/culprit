@@ -1,17 +1,22 @@
 # culprit
 
-A single-binary Linux CLI/TUI that answers "which process is actually
-responsible for my system being slow right now" -- ranking processes by
-CPU, disk I/O, and memory from `/proc`, calling out blocked (D-state)
-processes, and flagging processes that are behaving suspiciously (deleted
-executables, name/path masquerading, crypto-miner-like patterns). Every
-top offender gets a short plain-English sentence instead of a column of
-numbers you have to interpret yourself.
+A single-binary tool that answers "which process is actually responsible
+for my system being slow right now" -- ranking processes by CPU, disk
+I/O, and memory, calling out blocked (D-state) processes, and flagging
+processes that are behaving suspiciously (deleted executables, name/path
+masquerading, crypto-miner-like patterns). Every top offender gets a
+short plain-English sentence instead of a column of numbers you have to
+interpret yourself. Four interfaces share one core library: a native
+desktop GUI (`--gui`), a terminal TUI (the default), a scriptable CLI
+(`--oneshot`/`--json`), and a background daemon (`--daemon`).
 
-**Linux only. No root required for any core feature.** Everything reads
-from `/proc`, which is world-readable for the data this tool needs. See
-[What's NOT included](#whats-deliberately-not-included) for the honest
-list of things this deliberately does not try to do.
+**Full feature set is Linux-only; core CPU/memory/IO ranking also runs on
+Windows via the native GUI.** No root required for any Linux feature --
+everything reads from `/proc`, which is world-readable for the data this
+tool needs. See [Windows support](#windows-support) for exactly what
+that platform does and doesn't get, and
+[What's NOT included](#whats-deliberately-not-included) for the rest of
+the honest list of things this deliberately does not try to do.
 
 ## What it does
 
@@ -55,6 +60,9 @@ list of things this deliberately does not try to do.
   processes whose executable path has never appeared in recorded history
   before, especially when also independently flagged suspicious --
   generalizes past any hardcoded name list.
+- **Native desktop GUI** (`--gui`): a window with live ranking, plus tabs
+  for every feature above, a system tray icon, and desktop notifications
+  -- see [Native GUI](#native-gui) below.
 - **Prometheus metrics export** (`--serve-metrics [addr]`): a minimal,
   hand-rolled HTTP server (plain `std::net`, no web framework at all)
   exposing current per-process CPU/memory/IO/blocked-state as Prometheus
@@ -170,6 +178,36 @@ cargo build --release
 
 Once published: `cargo install culprit`.
 
+### Linux desktop integration
+
+A `.desktop` file and icon theme entry are included for a proper
+application-menu entry:
+
+```
+mkdir -p ~/.local/share/applications ~/.local/share/icons/hicolor/scalable/apps
+cp packaging/culprit.desktop ~/.local/share/applications/
+cp assets/icons/hicolor/scalable/apps/culprit.svg ~/.local/share/icons/hicolor/scalable/apps/
+update-desktop-database ~/.local/share/applications 2>/dev/null || true
+```
+
+**AppImage packaging is a documented TODO, not a built/verified
+artifact.** AppImage tooling (`linuxdeploy`/`appimagetool`) was not
+available in the sandbox this project was built in, so rather than claim
+a packaging step that was never actually run, here's what building one
+would look like once you have that tooling:
+
+```
+cargo build --release
+linuxdeploy --appdir AppDir -e target/release/culprit \
+  -d packaging/culprit.desktop \
+  -i assets/icons/hicolor/scalable/apps/culprit.svg \
+  --output appimage
+```
+
+What *was* verified: the plain release binary runs correctly under a
+real (if headless, via `Xvfb`) X11 session in this sandbox -- see
+[Native GUI](#native-gui) for what that confirmed and didn't.
+
 ## Usage
 
 ```
@@ -195,6 +233,8 @@ culprit --check-new              # flag never-before-seen executable paths (need
 
 culprit --serve-metrics                      # Prometheus exporter on 127.0.0.1:9898/metrics
 culprit --serve-metrics=0.0.0.0:9898          # ...on a specific address/port
+
+culprit --gui                     # native desktop GUI instead of the terminal TUI
 ```
 
 | Flag | Meaning |
@@ -216,6 +256,161 @@ culprit --serve-metrics=0.0.0.0:9898          # ...on a specific address/port
 | `--daemon-interval-ms MS` | Daemon sampling interval (default 2000) |
 | `--retention-hours H` | How long the daemon keeps history before pruning (default 72) |
 | `--serve-metrics[=ADDR]` | Serve Prometheus text-format metrics over HTTP and run forever (default `127.0.0.1:9898`) |
+| `--gui` | Launch the native desktop GUI instead of the terminal TUI |
+
+## Native GUI
+
+`culprit --gui` opens a native window (built with [`egui`](https://github.com/emilk/egui)/
+[`eframe`](https://github.com/emilk/egui) -- pure Rust, no Electron/web-tech,
+still one single executable) that's a **fourth consumer of the same core
+library** the CLI/TUI/`--oneshot`/`--json` already share: the GUI calls
+`collector`/`rank`/`suspicious`/`evasion`/`hidden`/`persistence`/`report`/
+`baseline` directly, the same way `--oneshot`'s JSON rendering does. It
+is not a rewrite or a parallel implementation.
+
+Rough layout (an ASCII mockup -- this environment has no way to take a
+real screenshot of a native window, so this describes the actual
+`egui` widget tree in `src/gui/view.rs` rather than claiming an image
+that doesn't exist):
+
+```
++--------------------------------------------------------------------+
+| [Ranking] [Suspicious] [Monitor-Evasion] [Hidden-Process Check]    |
+| [Persistence Audit] [Trend Report] [Settings]        ● normal      |
++--------------------------------------------------------------------+
+|  Top CPU            |  Top Disk I/O         |  Top Memory          |
+|  node: 94% ...       |  pacman: writing...   |  firefox: 1.3 GB     |
+|  pacman: 12% ...      |  ...                  |  ...                 |
+|----------------------------------------------------------------------|
+|  Blocked Processes (D state / disk-wait)                            |
+|  nfsd (pid 7): blocked in uninterruptible sleep ...                  |
++--------------------------------------------------------------------+
+```
+
+Tabs:
+
+- **Ranking** -- the main view, auto-refreshing (~1s by default,
+  adjustable in Settings): top CPU/disk-IO/memory columns plus the
+  blocked-process callout, exactly the same `rank.rs`/`explain.rs`
+  output `--oneshot` prints, rendered as labels instead of lines of text.
+- **Suspicious** -- live suspicious-process findings, color-coded by
+  severity.
+- **Monitor-Evasion** -- reads the daemon's history log on demand
+  ("Refresh from history" button) and shows evasion correlation findings.
+- **Hidden-Process Check** -- on demand only (it's the same multi-second
+  brute-force PID scan `--check-hidden` runs), executed on a background
+  thread so the window never freezes while it runs; shows a spinner
+  meanwhile.
+- **Persistence Audit** -- on demand ("Audit now"), cross-references
+  current suspicious findings against autostart mechanisms.
+- **Trend Report** -- window-selectable (1h/6h/24h/7d) retrospective
+  summary from daemon history, reusing `report::render_text` verbatim in
+  a monospace block.
+- **Settings** -- start/stop the background daemon and toggle/choose
+  alerting *from the GUI*, instead of requiring CLI flags; also controls
+  refresh interval and entries-per-section.
+
+**System tray**: a tray icon (via the [`tray-icon`](https://github.com/tauri-apps/tray-icon)
+crate) lets the GUI run minimized/in the background, with a right-click
+menu (Show Window / Toggle Daemon / Quit) and an icon badge that tints
+amber/red when a Warning/HIGH suspicious finding is present (the same
+severity logic driving the in-window status dot shown above). Tray setup
+is defensive by design, the same way desktop notifications already are
+in `alert.rs`: if there's no running StatusNotifierWatcher/panel to dock
+into (headless, some window managers, this project's own CI), the tray
+silently doesn't appear and the main window keeps working regardless --
+see `src/gui/tray.rs`'s doc comment for the full honesty note on what was
+and wasn't visually verified in the sandbox this was built in (no real
+desktop panel was available to confirm click-through behavior; the
+degrade-gracefully path *was* exercised for real).
+
+**Alerting**: the GUI fires through the exact same `alert::send_syslog`/
+`alert::send_desktop_notification` functions and `AlertTracker` dedup
+logic `--daemon --alert` uses -- not a second alerting implementation.
+Toggle it in Settings.
+
+**Icon**: a small procedurally-generated magnifying-glass-over-a-dot
+motif (`src/icon.rs`, drawn as raw pixels at runtime -- no image-decoding
+dependency, no risk of a missing asset file), matched by a hand-written
+scalable SVG (`assets/icons/hicolor/scalable/apps/culprit.svg`) installed
+for the Linux desktop icon theme.
+
+**Testing**: GUI code is hard to meaningfully unit-test headlessly, and
+this project didn't try to force it. What *is* tested: `gui/state.rs`'s
+glue logic (tray severity computation, tab labels, the daemon start/stop
+round trip, refresh-rate-limiting) has direct unit tests, same as every
+other module in this codebase. More importantly, `gui/view.rs`'s actual
+UI-drawing code (`draw_ui`) is a free function, not inlined into
+`eframe::App::update`, specifically so it can be exercised headlessly via
+`egui::Context::run` -- real `egui` immediate-mode execution, zero
+window/GPU/eframe/winit involved -- for one full frame across every tab.
+See `src/gui/mod.rs`'s `draw_ui_runs_one_full_frame_for_every_tab_without_panicking`
+test.
+
+## Windows support
+
+**Core CPU/memory/disk-IO ranking works on Windows, via the GUI, using
+the `sysinfo` crate. Everything else in this README is Linux-only.**
+This is a deliberate, honestly-scoped v1, not a silent partial port:
+
+- A platform-neutral `ProcessSource` trait (`src/process_source.rs`)
+  abstracts "get a fresh snapshot of every visible process". The
+  existing, fully-tested Linux implementation (`LinuxProcessSource`)
+  wraps `collector::Sampler` *unmodified* -- this was added without
+  touching a single line of the existing Linux collector or risking any
+  of its tests. `WindowsProcessSource` (behind `#[cfg(target_os =
+  "windows")]`) is additive, using `sysinfo` rather than hand-rolled
+  WinAPI calls (faster to get correct, and this project's author/CI
+  cannot run or debug raw Windows syscall code without a Windows
+  machine anyway).
+- Both return the same `ProcessMetrics` struct, so the GUI's Ranking tab
+  (top CPU/memory/disk-IO) works **completely unmodified** on both
+  platforms -- the Windows source just leaves the Linux-only fields
+  (`exe_link`, `socket_inodes`, `cmdline` beyond the process name,
+  high-CPU streak) empty/`None`.
+- **D-state has no Windows equivalent and is not approximated.** Windows
+  processes report a sentinel state that always reads as "not blocked" --
+  deliberately, rather than mapping onto something like "not responding"
+  (a GUI message-pump concept, not a scheduler state) that would imply a
+  false equivalence.
+- **CPU% semantics differ and are not reconciled.** Linux reports percent
+  of *total system* CPU capacity (see `collector.rs`); `sysinfo` on
+  Windows reports percent of *one core*, matching Task Manager's own
+  convention. The GUI currently labels both the same way in `explain.rs`
+  -- a known, documented cosmetic inaccuracy on Windows, left as-is
+  rather than building a second platform-aware label just for this.
+- **Explicitly NOT ported in this pass** (the GUI shows "Not available
+  on Windows yet" in each of these tabs rather than silently looking
+  empty/broken):
+  - Suspicious-process/miner heuristics -- built entirely on `/proc`
+    (`exe` readlink, `fd` socket inodes), no Windows equivalent reachable
+    without a real Windows-specific implementation.
+  - Persistence audit -- Windows' real mechanisms (Registry `Run` keys,
+    the Startup folder, Scheduled Tasks, Services) are different enough
+    to be a real future project, not a quick port of the Linux one.
+  - The monitor-evasion daemon -- besides depending on the Linux
+    collector, the monitor-name list (`top`/`htop`/`ps`) would need a
+    Windows-specific list (`Taskmgr.exe`/`procexp.exe`/`ProcessHacker.exe`)
+    that hasn't been built or tested.
+  - Kernel-hiding cross-view check (`--check-hidden`) -- built on
+    `kill(pid, 0)`, which has no Windows equivalent used here.
+  - Syslog alerting -- Windows Event Log would be the real channel;
+    deferred. Desktop notifications (`notify-rust`) still work, since
+    that crate is genuinely cross-platform.
+  - Prometheus export's per-process labels could plausibly work against
+    `WindowsProcessSource` with modest effort, but wasn't wired up or
+    tested in this pass -- left as a documented TODO rather than an
+    untested claim.
+- **Verification**: a `windows-latest` job in CI (`.github/workflows/ci.yml`)
+  builds the *entire* crate -- lib, binary (GUI included), and every test
+  target -- for Windows, then runs a real integration test
+  (`tests/windows_process_source.rs`) that constructs
+  `WindowsProcessSource`, takes two real samples, and asserts it finds
+  the test process itself with a plausible (non-negative, finite) CPU%
+  reading and a genuinely nonzero memory reading. This is what makes the
+  Windows claim in this README real rather than "it compiled, probably
+  fine" -- none of this was hand-verified on an actual Windows machine by
+  the author, since none was available; CI is the actual proof.
 
 ## Suspicious-process heuristics: what they catch and what they don't
 
@@ -296,6 +491,20 @@ antivirus replacement.** Be clear-eyed about these limits:
   does not eliminate this; a new path alone is always low-priority
   information, and only the combination with an independent suspicious
   finding is meant to be read as a strong signal.
+- The GUI's system tray integration was **not visually verified** in the
+  environment this was built in -- there was no running desktop
+  panel/StatusNotifierHost even under the `Xvfb` instance used to
+  confirm the main window renders. The degrade-gracefully behavior (no
+  panel -> tray silently absent, main window unaffected) was verified
+  for real; a real panel showing the icon and responding to clicks was
+  not. Treat the tray as "built against the real API, fails safe", not
+  "seen working".
+- On Windows, this is core-ranking-only (see
+  [Windows support](#windows-support)) -- everything in the rest of this
+  section (suspicious heuristics, `--check-hidden`, persistence,
+  evasion) simply doesn't run there at all, and the GUI says so directly
+  rather than showing an empty tab that could be misread as "checked,
+  found nothing".
 
 ## Monitor-evasion detection
 
@@ -407,8 +616,18 @@ higher priority than one that isn't (which likely just dies if killed).
 
 Documented honestly as non-goals, not silently omitted:
 
-- **No Windows/macOS support.** Linux-only, by design -- `/proc` is a
-  Linux-specific interface and that's the whole basis of this tool.
+- **No macOS support, and Windows is core-ranking-only.** `/proc` is a
+  Linux-specific interface and is the whole basis of most of this tool's
+  features. Windows gets core CPU/memory/disk-IO ranking through the GUI
+  via a separate `sysinfo`-based implementation (see
+  [Windows support](#windows-support)); macOS has no implementation at
+  all in this version -- it wasn't requested and `sysinfo` would need a
+  third `ProcessSource` impl to even attempt it.
+- **No AppImage build artifact in this repository.** The packaging step
+  is documented (see [Linux desktop integration](#linux-desktop-integration))
+  but was never run, since `linuxdeploy`/`appimagetool` weren't available
+  in the sandbox this was built in -- rather than claim a built,
+  untested artifact, it's left as a documented command to run yourself.
 - **No per-process network bandwidth breakdown.** Knowing *that* a
   process holds a connection to a given port (used for the mining-port
   heuristic) is very different from measuring *how much traffic* it's

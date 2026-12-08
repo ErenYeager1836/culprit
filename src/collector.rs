@@ -69,17 +69,34 @@ impl Default for Sampler {
     }
 }
 
+/// USER_HZ is virtually always 100 on Linux regardless of kernel
+/// CONFIG_HZ, but ask the libc for it rather than hardcoding, in case of
+/// an unusual platform. `sysconf`/`_SC_CLK_TCK` are POSIX-specific and
+/// don't exist in the `libc` crate's Windows bindings at all -- this
+/// whole module (`collector.rs`/`Sampler`) is Linux `/proc`-tick-based by
+/// nature and is never actually *used* on Windows (see
+/// `process_source.rs`), but keeping it compilable there too (rather
+/// than module-gating it out entirely) means the rest of the crate that
+/// transitively depends on it -- `daemon`, `oneshot`, the TUI -- doesn't
+/// need a parallel Windows-only code path just to type-check.
+#[cfg(target_os = "linux")]
+fn detect_ticks_per_sec() -> f64 {
+    let v = unsafe { libc::sysconf(libc::_SC_CLK_TCK) };
+    if v > 0 {
+        v as f64
+    } else {
+        100.0
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn detect_ticks_per_sec() -> f64 {
+    100.0
+}
+
 impl Sampler {
     pub fn new(cpu_high_threshold_pct: f64) -> Self {
-        // USER_HZ is virtually always 100 on Linux regardless of kernel
-        // CONFIG_HZ, but ask the libc for it rather than hardcoding, in
-        // case of an unusual platform.
-        let ticks_per_sec = unsafe { libc::sysconf(libc::_SC_CLK_TCK) };
-        let ticks_per_sec = if ticks_per_sec > 0 {
-            ticks_per_sec as f64
-        } else {
-            100.0
-        };
+        let ticks_per_sec = detect_ticks_per_sec();
         Sampler {
             prev: HashMap::new(),
             prev_sys_ticks: None,

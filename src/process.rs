@@ -146,6 +146,9 @@ mod tests {
         assert_eq!(read_process(999_999_999), None);
     }
 
+    // Reads the real /proc/[pid]/stat,io,status for our own process --
+    // meaningful only where /proc actually exists.
+    #[cfg(target_os = "linux")]
     #[test]
     fn read_process_on_self_succeeds_and_is_sane() {
         let pid = std::process::id() as i32;
