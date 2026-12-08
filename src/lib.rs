@@ -1,0 +1,6 @@
+//! `culprit` — a Linux process-ranking and anomaly-flagging tool.
+//!
+//! The crate is split into a library (everything testable without a real
+//! terminal) and a thin `main.rs` binary that wires the library up to a CLI.
+
+pub mod proc;
