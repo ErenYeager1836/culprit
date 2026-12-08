@@ -1,0 +1,14 @@
+[Unit]
+Description=culprit background history logger (enables monitor-evasion detection)
+Documentation=https://github.com/ErenYeager1836/culprit
+
+[Service]
+# Adjust this path if `culprit` isn't on the default cargo install location.
+ExecStart=%h/.cargo/bin/culprit --daemon
+Restart=on-failure
+RestartSec=5
+Nice=19
+IOSchedulingClass=idle
+
+[Install]
+WantedBy=default.target
