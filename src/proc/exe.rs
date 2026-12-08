@@ -49,17 +49,57 @@ pub fn is_normal_bin_location(path: &str) -> bool {
 /// world-writable and often excluded from execute-prevention policies.
 const SUSPICIOUS_EXEC_DIRS: &[&str] = &["/tmp/", "/dev/shm/", "/var/tmp/"];
 
+/// Dot-directories under `$HOME` that are completely mainstream places for
+/// legitimate software to install itself: language toolchains, package
+/// manager caches, app configs. Without this allowlist, "is it a hidden
+/// dot-directory" flags an enormous fraction of totally ordinary desktop
+/// software (anything shipped as an AppImage/curl-installed binary under
+/// `~/.cache` or `~/.local`, every Node/Python/Rust toolchain, editors'
+/// bundled language servers, etc) -- which would make the suspicious-
+/// process panel noisy to the point of being useless on a real desktop.
+/// This list is intentionally generous; the goal is to only flag locations
+/// that are actually unusual, not just "has a dot in the name".
+const COMMON_LEGITIMATE_HOME_DOT_DIRS: &[&str] = &[
+    ".cache",
+    ".config",
+    ".local",
+    ".cargo",
+    ".rustup",
+    ".npm",
+    ".nvm",
+    ".nix-profile",
+    ".nix-defexpr",
+    ".mozilla",
+    ".vscode",
+    ".vscode-server",
+    ".dotnet",
+    ".gem",
+    ".rbenv",
+    ".pyenv",
+    ".venv",
+    ".virtualenvs",
+    ".rvm",
+    ".sdkman",
+    ".docker",
+    ".kube",
+    ".ssh",
+    ".gnupg",
+    ".steam",
+    ".var", // flatpak's per-app data root
+];
+
 pub fn is_suspicious_exec_location(path: &str, home_dir: Option<&str>) -> bool {
     if SUSPICIOUS_EXEC_DIRS.iter().any(|d| path.starts_with(d)) {
         return true;
     }
     if let Some(home) = home_dir {
-        // Hidden dot-directory under $HOME, e.g. ~/.cache-x/miner
         let home_trimmed = home.trim_end_matches('/');
         if let Some(rest) = path.strip_prefix(home_trimmed) {
             let rest = rest.trim_start_matches('/');
             if let Some(first_component) = rest.split('/').next() {
-                if first_component.starts_with('.') {
+                let is_hidden = first_component.starts_with('.');
+                let is_allowlisted = COMMON_LEGITIMATE_HOME_DOT_DIRS.contains(&first_component);
+                if is_hidden && !is_allowlisted {
                     return true;
                 }
             }
@@ -155,6 +195,37 @@ mod tests {
         ));
         assert!(!is_suspicious_exec_location(
             "/usr/bin/bash",
+            Some("/home/user")
+        ));
+    }
+
+    #[test]
+    fn does_not_flag_common_legitimate_home_dot_dirs() {
+        // These are completely mainstream places for real software to
+        // install itself on a desktop -- AppImages/curl-installed CLIs
+        // under .cache/.local, toolchains, editor servers, flatpak data.
+        // Flagging all of these would make the suspicious panel useless
+        // noise on a normal daily-driver machine.
+        for path in [
+            "/home/user/.cache/some-app/bin/some-app",
+            "/home/user/.config/app/cli/app-cli",
+            "/home/user/.local/share/app/app",
+            "/home/user/.cargo/bin/ripgrep",
+            "/home/user/.npm/bin/some-cli",
+            "/home/user/.vscode-server/bin/abc/node",
+            "/home/user/.var/app/org.example.App/bin/thing",
+        ] {
+            assert!(
+                !is_suspicious_exec_location(path, Some("/home/user")),
+                "{path} should NOT be flagged as suspicious"
+            );
+        }
+    }
+
+    #[test]
+    fn still_flags_genuinely_unusual_hidden_dirs() {
+        assert!(is_suspicious_exec_location(
+            "/home/user/.x7f3a9/miner",
             Some("/home/user")
         ));
     }

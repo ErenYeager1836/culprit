@@ -38,12 +38,15 @@ pub struct ProcessMetrics {
 }
 
 impl ProcessMetrics {
+    /// Short display name for headers/panels. Deliberately always `comm`
+    /// (the kernel-truncated short name, max 15 bytes), not the full
+    /// `cmdline` -- some real-world processes (several Electron/Node apps
+    /// observed in testing) rewrite their own argv into one long flattened
+    /// string for `process.title` purposes, which would otherwise dump an
+    /// entire command line's worth of flags into every panel row. `comm`
+    /// is what `top`/`htop`/`ps` show by default for exactly this reason.
     pub fn display_name(&self) -> &str {
-        self.cmdline
-            .first()
-            .map(|s| s.as_str())
-            .filter(|s| !s.is_empty())
-            .unwrap_or(&self.comm)
+        &self.comm
     }
 
     pub fn is_blocked(&self) -> bool {

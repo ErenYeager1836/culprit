@@ -1,3 +1,174 @@
+use clap::Parser;
+use culprit::cli::{parse_duration_str, Cli};
+use culprit::{daemon, evasion, history, oneshot, rootkit};
+use std::collections::HashSet;
+use std::time::Duration;
+
 fn main() {
-    println!("culprit: under construction");
+    let cli = Cli::parse();
+
+    if cli.daemon {
+        run_daemon(&cli);
+        return;
+    }
+
+    if cli.analyze_evasion {
+        run_analyze_evasion(&cli);
+        return;
+    }
+
+    if cli.check_hidden {
+        run_check_hidden();
+        return;
+    }
+
+    if cli.oneshot || cli.watch_for.is_some() || cli.json {
+        run_oneshot(&cli);
+        return;
+    }
+
+    culprit::ui::run(cli.top);
+}
+
+fn history_path(cli: &Cli) -> std::path::PathBuf {
+    cli.history_path
+        .clone()
+        .unwrap_or_else(history::default_history_path)
+}
+
+fn run_daemon(cli: &Cli) {
+    let config = daemon::DaemonConfig {
+        history_path: history_path(cli),
+        interval: Duration::from_millis(cli.daemon_interval_ms),
+        retention: Duration::from_secs(cli.retention_hours * 3600),
+    };
+    eprintln!(
+        "culprit --daemon: logging to {} every {}ms (retention: {}h)",
+        config.history_path.display(),
+        cli.daemon_interval_ms,
+        cli.retention_hours
+    );
+    daemon::run(&config, || false);
+}
+
+fn run_analyze_evasion(cli: &Cli) {
+    let path = history_path(cli);
+    let Ok(contents) = std::fs::read_to_string(&path) else {
+        println!(
+            "No daemon history found at {}. Run `culprit --daemon` continuously first \
+             (see README for the included systemd service) and check back later.",
+            path.display()
+        );
+        return;
+    };
+
+    let records = history::parse_log(&contents);
+    let since = parse_duration_str(&cli.since).unwrap_or(Duration::from_secs(24 * 3600));
+    let cutoff = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs().saturating_sub(since.as_secs()))
+        .unwrap_or(0);
+    let records: Vec<_> = records
+        .into_iter()
+        .filter(|r| r.timestamp_secs >= cutoff)
+        .collect();
+
+    if records.is_empty() {
+        println!(
+            "History log exists but has no records in the last {}. Nothing to analyze yet.",
+            cli.since
+        );
+        return;
+    }
+
+    let findings = evasion::detect_evasion(&records, &evasion::EvasionParams::default());
+    if findings.is_empty() {
+        println!(
+            "No monitor-evasion pattern detected in the last {} of history ({} records). \
+             This means no process matched the correlation pattern in available data -- not \
+             proof nothing is wrong, just nothing the heuristic caught.",
+            cli.since,
+            records.len()
+        );
+    } else {
+        println!("Possible monitor-evasion patterns (correlation, not proof):\n");
+        for f in &findings {
+            println!(
+                "  {} -- active {:.0}% of time outside monitor windows, {:.0}% during \
+                 ({} monitor episodes observed). Investigate further; do not treat as confirmed.",
+                f.comm,
+                f.active_fraction_outside_monitor * 100.0,
+                f.active_fraction_during_monitor * 100.0,
+                f.monitor_episodes_observed
+            );
+        }
+    }
+}
+
+fn run_check_hidden() {
+    println!("Running best-effort hidden-process cross-check (View A vs View B)...");
+    println!("This is NOT rootkit detection -- see README for what it can and cannot catch.\n");
+
+    let view_a: HashSet<i32> = culprit::process::list_pids().into_iter().collect();
+    let pid_max_raw = std::fs::read_to_string("/proc/sys/kernel/pid_max").unwrap_or_default();
+    let pid_max = rootkit::parse_pid_max(&pid_max_raw);
+
+    println!("Scanning pids 1..{pid_max} not already in the /proc listing (this can take a few seconds)...");
+    let mismatches = rootkit::brute_force_hidden_candidates(&view_a, pid_max);
+
+    if mismatches.is_empty() {
+        println!(
+            "\nNo view mismatch found: every pid that responded to a direct existence probe \
+             was also visible in the plain /proc directory listing. This means View A and \
+             View B agree -- it does NOT mean the system is clean or free of rootkits; a \
+             sufficiently thorough rootkit hooks every codepath checked here, including this one."
+        );
+    } else {
+        println!(
+            "\nPossible hidden process(es) (view mismatch) -- responded to a direct probe but \
+             were absent from the /proc directory listing:"
+        );
+        for pid in mismatches {
+            println!("  pid {pid}");
+        }
+        println!(
+            "\nThis is weak, best-effort evidence, not confirmation. See README for what this \
+             check can and cannot catch."
+        );
+    }
+}
+
+fn run_oneshot(cli: &Cli) {
+    // Plain --oneshot/--json samples for 1 second (long enough for a
+    // stable cpu% reading without feeling slow for scripting use). With
+    // --watch-for N, we genuinely sample across the full N seconds, since
+    // that's the whole point of the flag: a longer, steadier window for
+    // cron/scripting use.
+    let interval = Duration::from_secs(cli.watch_for.unwrap_or(1).max(1));
+    let snapshot = oneshot::take_snapshot(interval);
+
+    let history_path = history_path(cli);
+    let evasion_history_available = history_path.exists();
+    let evasion_findings = if evasion_history_available {
+        std::fs::read_to_string(&history_path).ok().map(|contents| {
+            let records = history::parse_log(&contents);
+            evasion::detect_evasion(&records, &evasion::EvasionParams::default())
+        })
+    } else {
+        None
+    };
+
+    if cli.json {
+        println!("{}", oneshot::render_json(&snapshot, cli.top));
+    } else {
+        println!(
+            "{}",
+            oneshot::render_text(
+                &snapshot,
+                cli.top,
+                evasion_findings.as_deref(),
+                evasion_history_available
+            )
+        );
+    }
 }
