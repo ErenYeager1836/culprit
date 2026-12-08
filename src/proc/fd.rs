@@ -8,9 +8,7 @@
 /// Returns `None` for any other kind of fd (regular file, pipe, anon_inode,
 /// etc).
 pub fn parse_socket_inode(link_target: &str) -> Option<u64> {
-    let inner = link_target
-        .strip_prefix("socket:[")?
-        .strip_suffix(']')?;
+    let inner = link_target.strip_prefix("socket:[")?.strip_suffix(']')?;
     inner.parse().ok()
 }
 

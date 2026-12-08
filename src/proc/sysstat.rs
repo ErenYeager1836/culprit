@@ -26,8 +26,7 @@ pub fn parse_cpu_count(proc_stat_contents: &str) -> usize {
     proc_stat_contents
         .lines()
         .filter(|l| {
-            l.starts_with("cpu")
-                && l[3..].chars().next().is_some_and(|c| c.is_ascii_digit())
+            l.starts_with("cpu") && l[3..].chars().next().is_some_and(|c| c.is_ascii_digit())
         })
         .count()
 }
@@ -49,7 +48,9 @@ processes 54321\n";
     #[test]
     fn sums_total_ticks() {
         let total = parse_total_cpu_ticks(REAL_STAT).unwrap();
-        assert_eq!(total, 3357001 + 1200 + 431309 + 136239300 + 50233 + 0 + 9981);
+        #[allow(clippy::identity_op)]
+        let expected = 3357001 + 1200 + 431309 + 136239300 + 50233 + 0 + 9981;
+        assert_eq!(total, expected);
     }
 
     #[test]

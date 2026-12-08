@@ -73,9 +73,15 @@ pub fn parse_stat(contents: &str) -> Result<ProcStat, StatParseError> {
         .chars()
         .next()
         .ok_or(StatParseError::BadField("state"))?;
-    let ppid: i32 = fields[1].parse().map_err(|_| StatParseError::BadField("ppid"))?;
-    let utime: u64 = fields[11].parse().map_err(|_| StatParseError::BadField("utime"))?;
-    let stime: u64 = fields[12].parse().map_err(|_| StatParseError::BadField("stime"))?;
+    let ppid: i32 = fields[1]
+        .parse()
+        .map_err(|_| StatParseError::BadField("ppid"))?;
+    let utime: u64 = fields[11]
+        .parse()
+        .map_err(|_| StatParseError::BadField("utime"))?;
+    let stime: u64 = fields[12]
+        .parse()
+        .map_err(|_| StatParseError::BadField("stime"))?;
     let starttime: u64 = fields[19]
         .parse()
         .map_err(|_| StatParseError::BadField("starttime"))?;

@@ -11,3 +11,4 @@ pub mod net;
 pub mod stat;
 pub mod status;
 pub mod sysstat;
+pub mod uptime;

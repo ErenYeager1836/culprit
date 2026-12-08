@@ -75,15 +75,34 @@ pub fn is_suspicious_exec_location(path: &str, home_dir: Option<&str>) -> bool {
 /// `exe` path, that is a masquerade red flag worth surfacing -- a genuine
 /// kernel worker thread has no `exe` to resolve.
 pub const KERNEL_THREAD_LIKE_NAMES: &[&str] = &[
-    "kworker", "ksoftirqd", "kthreadd", "migration", "rcu_sched", "rcu_gp", "kcompactd",
-    "kswapd", "khugepaged", "kdevtmpfs", "watchdogd", "irq/", "kblockd",
+    "kworker",
+    "ksoftirqd",
+    "kthreadd",
+    "migration",
+    "rcu_sched",
+    "rcu_gp",
+    "kcompactd",
+    "kswapd",
+    "khugepaged",
+    "kdevtmpfs",
+    "watchdogd",
+    "irq/",
+    "kblockd",
 ];
 
 /// Well-known daemon names whose real binary should always live in a normal
 /// system bin directory. If `comm` matches one of these but `exe` resolves
 /// outside `NORMAL_BIN_DIRS`, that's a masquerade red flag.
 pub const SYSTEM_DAEMON_NAMES: &[&str] = &[
-    "sshd", "systemd", "init", "cron", "crond", "dbus-daemon", "NetworkManager", "sudo", "su",
+    "sshd",
+    "systemd",
+    "init",
+    "cron",
+    "crond",
+    "dbus-daemon",
+    "NetworkManager",
+    "sudo",
+    "su",
 ];
 
 pub fn looks_like_kernel_thread_name(comm: &str) -> bool {
@@ -93,7 +112,7 @@ pub fn looks_like_kernel_thread_name(comm: &str) -> bool {
 }
 
 pub fn looks_like_system_daemon_name(comm: &str) -> bool {
-    SYSTEM_DAEMON_NAMES.iter().any(|n| comm == *n)
+    SYSTEM_DAEMON_NAMES.contains(&comm)
 }
 
 #[cfg(test)]
@@ -108,7 +127,10 @@ mod tests {
 
     #[test]
     fn strips_deleted_marker() {
-        assert_eq!(strip_deleted_suffix("/usr/bin/pacman (deleted)"), "/usr/bin/pacman");
+        assert_eq!(
+            strip_deleted_suffix("/usr/bin/pacman (deleted)"),
+            "/usr/bin/pacman"
+        );
         assert_eq!(strip_deleted_suffix("/usr/bin/pacman"), "/usr/bin/pacman");
     }
 
@@ -131,7 +153,10 @@ mod tests {
             "/home/user/bin/myscript",
             Some("/home/user")
         ));
-        assert!(!is_suspicious_exec_location("/usr/bin/bash", Some("/home/user")));
+        assert!(!is_suspicious_exec_location(
+            "/usr/bin/bash",
+            Some("/home/user")
+        ));
     }
 
     #[test]

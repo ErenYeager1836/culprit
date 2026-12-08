@@ -3,4 +3,7 @@
 //! The crate is split into a library (everything testable without a real
 //! terminal) and a thin `main.rs` binary that wires the library up to a CLI.
 
+pub mod collector;
+pub mod metrics;
 pub mod proc;
+pub mod process;
