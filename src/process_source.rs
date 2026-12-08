@@ -100,14 +100,21 @@ impl Default for WindowsProcessSource {
 #[cfg(target_os = "windows")]
 impl ProcessSource for WindowsProcessSource {
     fn tick(&mut self) -> Vec<ProcessMetrics> {
-        self.system
-            .refresh_processes(sysinfo::ProcessesToUpdate::All, true);
+        // sysinfo 0.30.x's refresh_processes() takes no arguments (the
+        // ProcessesToUpdate-based selective-refresh API was introduced
+        // in 0.31+; Cargo.toml pins "0.30", which is what's actually
+        // resolved in Cargo.lock -- verified against the real resolved
+        // version, not assumed from memory, after this broke the
+        // windows-latest CI build the first time).
+        self.system.refresh_processes();
         self.system
             .processes()
             .iter()
             .map(|(pid, p)| {
                 let disk = p.disk_usage();
-                let name = p.name().to_string_lossy().into_owned();
+                // sysinfo 0.30.x's Process::name() returns &str directly
+                // (the &OsStr-based API came later too).
+                let name = p.name().to_string();
                 ProcessMetrics {
                     pid: pid.as_u32() as i32,
                     comm: name.clone(),
