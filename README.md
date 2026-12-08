@@ -324,6 +324,24 @@ and wasn't visually verified in the sandbox this was built in (no real
 desktop panel was available to confirm click-through behavior; the
 degrade-gracefully path *was* exercised for real).
 
+**Main window rendering -- also not visually confirmed pixel-for-pixel
+in this sandbox**, in the same spirit as the tray honesty note above:
+the compiled binary was run under a real (if headless) `Xvfb` X11
+server here, and stayed alive and responsive (no crash, no hang, CPU
+usage consistent with a live redraw loop) for as long as it was left
+running -- a real process-level liveness check, not a guess. A pixel
+screenshot taken against that same `Xvfb` session came back blank,
+which is a known category of gotcha with GLX direct-rendering content
+under Xvfb and plain X screenshot tools (the rendered frame can bypass
+the X server's own framebuffer entirely depending on the GL driver
+path) rather than a confirmed rendering bug -- but since it couldn't be
+conclusively distinguished from one in the time available, it's
+reported here as "ran without crashing, pixel content unconfirmed"
+rather than "verified working". The `egui::Context::run`-based headless
+test is what actually proves the UI-drawing logic itself is sound
+(every widget call for every tab executes without panicking); it just
+can't prove what ends up on screen.
+
 **Alerting**: the GUI fires through the exact same `alert::send_syslog`/
 `alert::send_desktop_notification` functions and `AlertTracker` dedup
 logic `--daemon --alert` uses -- not a second alerting implementation.
