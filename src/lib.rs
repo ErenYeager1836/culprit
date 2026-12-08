@@ -4,8 +4,10 @@
 //! terminal) and a thin `main.rs` binary that wires the library up to a CLI.
 
 pub mod collector;
+pub mod evasion;
 pub mod explain;
 pub mod hidden;
+pub mod history;
 pub mod metrics;
 pub mod proc;
 pub mod process;
