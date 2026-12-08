@@ -1,14 +1,22 @@
 //! A minimal append-only history log written by `culprit --daemon`, read
-//! back by `culprit --analyze-evasion`.
+//! back by `--analyze-evasion`, `--report`, and `--check-new`.
 //!
-//! Each record is one line of five tab-separated fields: unix timestamp,
-//! pid, comm (sanitized so it can never contain a tab or newline), CPU%
-//! for that tick (0 if unknown), and whether any "monitor-like" tool (top,
-//! htop, ps, culprit itself, etc) was present system-wide at that same
-//! tick. The format is deliberately dumb and line-oriented: this file is
-//! meant to be appended to forever by a background daemon, so every write
-//! has to be cheap and the format has to tolerate a crash mid-write
-//! (a truncated last line is simply dropped by the parser, not fatal).
+//! Each record is one line of ten tab-separated fields: unix timestamp,
+//! pid, starttime (ticks since boot, for PID-reuse-safe identity across a
+//! long-running log), comm, exe path (empty string if unreadable), CPU%
+//! for that tick, read/write bytes/sec, a suspicion score (0 if the
+//! process had no suspicious-heuristic finding that tick), and whether
+//! any "monitor-like" tool was present system-wide at that same tick. The
+//! format is deliberately dumb and line-oriented: this file is meant to
+//! be appended to forever by a background daemon, so every write has to
+//! be cheap and the format has to tolerate a crash mid-write (a truncated
+//! last line is simply dropped by the parser, not fatal).
+//!
+//! This one record format backs four different features so the daemon
+//! only has to compute everything once per tick: evasion correlation
+//! (`evasion.rs`, uses `comm`/`cpu_percent`/`monitor_present`), historical
+//! trend reports (`report.rs`, uses the IO rates and `suspicion_score`),
+//! and baseline/anomaly detection (`baseline.rs`, uses `exe_path`).
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -17,8 +25,17 @@ use std::path::{Path, PathBuf};
 pub struct HistoryRecord {
     pub timestamp_secs: u64,
     pub pid: i32,
+    pub starttime: u64,
     pub comm: String,
+    /// Cleaned executable path (deleted-marker stripped), or empty string
+    /// if it wasn't readable for this process at this tick.
+    pub exe_path: String,
     pub cpu_percent: f64,
+    pub read_bytes_per_sec: f64,
+    pub write_bytes_per_sec: f64,
+    /// 0 if the suspicious-process heuristics found nothing for this
+    /// process at this tick; otherwise its `SuspicionFinding::score`.
+    pub suspicion_score: u32,
     pub monitor_present: bool,
 }
 
@@ -34,17 +51,22 @@ pub fn is_monitor_process(comm: &str) -> bool {
     MONITOR_COMM_NAMES.contains(&comm)
 }
 
-fn sanitize_comm(comm: &str) -> String {
-    comm.replace(['\t', '\n', '\r'], "_")
+fn sanitize_field(s: &str) -> String {
+    s.replace(['\t', '\n', '\r'], "_")
 }
 
 pub fn serialize_record(r: &HistoryRecord) -> String {
     format!(
-        "{}\t{}\t{}\t{:.2}\t{}\n",
+        "{}\t{}\t{}\t{}\t{}\t{:.2}\t{:.2}\t{:.2}\t{}\t{}\n",
         r.timestamp_secs,
         r.pid,
-        sanitize_comm(&r.comm),
+        r.starttime,
+        sanitize_field(&r.comm),
+        sanitize_field(&r.exe_path),
         r.cpu_percent,
+        r.read_bytes_per_sec,
+        r.write_bytes_per_sec,
+        r.suspicion_score,
         if r.monitor_present { 1 } else { 0 }
     )
 }
@@ -52,15 +74,20 @@ pub fn serialize_record(r: &HistoryRecord) -> String {
 pub fn parse_record(line: &str) -> Option<HistoryRecord> {
     let line = line.trim_end_matches(['\n', '\r']);
     let fields: Vec<&str> = line.split('\t').collect();
-    if fields.len() != 5 {
+    if fields.len() != 10 {
         return None;
     }
     Some(HistoryRecord {
         timestamp_secs: fields[0].parse().ok()?,
         pid: fields[1].parse().ok()?,
-        comm: fields[2].to_string(),
-        cpu_percent: fields[3].parse().ok()?,
-        monitor_present: fields[4] == "1",
+        starttime: fields[2].parse().ok()?,
+        comm: fields[3].to_string(),
+        exe_path: fields[4].to_string(),
+        cpu_percent: fields[5].parse().ok()?,
+        read_bytes_per_sec: fields[6].parse().ok()?,
+        write_bytes_per_sec: fields[7].parse().ok()?,
+        suspicion_score: fields[8].parse().ok()?,
+        monitor_present: fields[9] == "1",
     })
 }
 
@@ -120,34 +147,81 @@ pub fn prune_older_than(path: &Path, cutoff_secs: u64) -> std::io::Result<()> {
 }
 
 #[cfg(test)]
+pub mod test_support {
+    //! Shared fixture helper for the several modules (evasion, report,
+    //! baseline) that all test against synthetic `HistoryRecord`s. Kept
+    //! here rather than duplicated per-module.
+    use super::HistoryRecord;
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn record(
+        ts: u64,
+        pid: i32,
+        starttime: u64,
+        comm: &str,
+        exe_path: &str,
+        cpu_percent: f64,
+        read_bps: f64,
+        write_bps: f64,
+        suspicion_score: u32,
+        monitor_present: bool,
+    ) -> HistoryRecord {
+        HistoryRecord {
+            timestamp_secs: ts,
+            pid,
+            starttime,
+            comm: comm.to_string(),
+            exe_path: exe_path.to_string(),
+            cpu_percent,
+            read_bytes_per_sec: read_bps,
+            write_bytes_per_sec: write_bps,
+            suspicion_score,
+            monitor_present,
+        }
+    }
+}
+
+#[cfg(test)]
 mod tests {
+    use super::test_support::record;
     use super::*;
 
     #[test]
     fn roundtrips_a_record() {
-        let r = HistoryRecord {
-            timestamp_secs: 1_700_000_000,
-            pid: 4242,
-            comm: "xmrig".into(),
-            cpu_percent: 97.5,
-            monitor_present: true,
-        };
+        let r = record(
+            1_700_000_000,
+            4242,
+            999,
+            "xmrig",
+            "/tmp/.x/xmrig",
+            97.5,
+            0.0,
+            0.0,
+            6,
+            true,
+        );
         let line = serialize_record(&r);
         assert_eq!(parse_record(&line), Some(r));
     }
 
     #[test]
-    fn sanitizes_tabs_and_newlines_in_comm_so_parsing_never_breaks() {
-        let r = HistoryRecord {
-            timestamp_secs: 1,
-            pid: 1,
-            comm: "weird\tname\nhere".into(),
-            cpu_percent: 0.0,
-            monitor_present: false,
-        };
+    fn sanitizes_tabs_and_newlines_in_comm_and_exe_so_parsing_never_breaks() {
+        let r = record(
+            1,
+            1,
+            1,
+            "weird\tname\nhere",
+            "/weird\tpath\n",
+            0.0,
+            0.0,
+            0.0,
+            0,
+            false,
+        );
         let line = serialize_record(&r);
         let parsed = parse_record(&line).unwrap();
         assert_eq!(parsed.comm, "weird_name_here");
+        assert_eq!(parsed.exe_path, "/weird_path_");
     }
 
     #[test]
@@ -158,10 +232,32 @@ mod tests {
 
     #[test]
     fn parse_log_skips_bad_lines_and_keeps_good_ones() {
-        let contents = "1700000000\t42\tfoo\t10.00\t0\n\
-truncated garbage\n\
-1700000001\t42\tfoo\t12.50\t1\n";
-        let recs = parse_log(contents);
+        let good1 = serialize_record(&record(
+            1_700_000_000,
+            42,
+            1,
+            "foo",
+            "",
+            10.0,
+            0.0,
+            0.0,
+            0,
+            false,
+        ));
+        let good2 = serialize_record(&record(
+            1_700_000_001,
+            42,
+            1,
+            "foo",
+            "",
+            12.5,
+            0.0,
+            0.0,
+            0,
+            true,
+        ));
+        let contents = format!("{good1}truncated garbage\n{good2}");
+        let recs = parse_log(&contents);
         assert_eq!(recs.len(), 2);
         assert_eq!(recs[1].cpu_percent, 12.5);
         assert!(recs[1].monitor_present);
@@ -181,20 +277,8 @@ truncated garbage\n\
         let path = dir.join("history.log");
 
         let records = vec![
-            HistoryRecord {
-                timestamp_secs: 100,
-                pid: 1,
-                comm: "old".into(),
-                cpu_percent: 1.0,
-                monitor_present: false,
-            },
-            HistoryRecord {
-                timestamp_secs: 200,
-                pid: 2,
-                comm: "new".into(),
-                cpu_percent: 2.0,
-                monitor_present: false,
-            },
+            record(100, 1, 1, "old", "/usr/bin/old", 1.0, 0.0, 0.0, 0, false),
+            record(200, 2, 2, "new", "/usr/bin/new", 2.0, 0.0, 0.0, 0, false),
         ];
         append_records(&path, &records).unwrap();
         let read_back = parse_log(&std::fs::read_to_string(&path).unwrap());

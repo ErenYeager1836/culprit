@@ -14,6 +14,8 @@
 
 use crate::collector::Sampler;
 use crate::history::{self, HistoryRecord};
+use crate::suspicious;
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -49,14 +51,38 @@ pub fn run(config: &DaemonConfig, mut should_stop: impl FnMut() -> bool) {
         let metrics = sampler.tick();
         let monitor_present = metrics.iter().any(|m| history::is_monitor_process(&m.comm));
 
+        // Run the same suspicious-process heuristics the TUI/oneshot use,
+        // once per tick, so the history log carries a suspicion score per
+        // process without duplicating that logic -- this is what lets
+        // --report surface findings for processes that have since exited,
+        // and what --check-new cross-references for the "never seen
+        // before AND already suspicious-looking" combo signal.
+        let tcp_sockets = crate::process::read_tcp_sockets();
+        let home_dir = std::env::var("HOME").ok();
+        let suspicion_by_pid: HashMap<i32, u32> = metrics
+            .iter()
+            .filter_map(|m| suspicious::evaluate(m, &tcp_sockets, home_dir.as_deref()))
+            .map(|f| (f.pid, f.score))
+            .collect();
+
         let ts = now_unix_secs();
         let records: Vec<HistoryRecord> = metrics
             .iter()
             .map(|m| HistoryRecord {
                 timestamp_secs: ts,
                 pid: m.pid,
+                starttime: m.starttime,
                 comm: m.comm.clone(),
+                exe_path: m
+                    .exe_link
+                    .as_deref()
+                    .map(crate::proc::exe::strip_deleted_suffix)
+                    .unwrap_or("")
+                    .to_string(),
                 cpu_percent: m.cpu_percent.unwrap_or(0.0),
+                read_bytes_per_sec: m.read_bytes_per_sec.unwrap_or(0.0),
+                write_bytes_per_sec: m.write_bytes_per_sec.unwrap_or(0.0),
+                suspicion_score: suspicion_by_pid.get(&m.pid).copied().unwrap_or(0),
                 monitor_present,
             })
             .collect();

@@ -161,13 +161,18 @@ mod tests {
                 } else {
                     0.0
                 };
-                HistoryRecord {
-                    timestamp_secs: t,
-                    pid: 999,
-                    comm: comm.to_string(),
-                    cpu_percent: cpu,
+                crate::history::test_support::record(
+                    t,
+                    999,
+                    1,
+                    comm,
+                    "",
+                    cpu,
+                    0.0,
+                    0.0,
+                    0,
                     monitor_present,
-                }
+                )
             })
             .collect()
     }
