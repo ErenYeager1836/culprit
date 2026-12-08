@@ -1,6 +1,6 @@
 use clap::Parser;
 use culprit::cli::{parse_duration_str, Cli};
-use culprit::{daemon, evasion, history, oneshot, rootkit};
+use culprit::{daemon, evasion, history, oneshot, persistence, rootkit};
 use std::collections::HashSet;
 use std::time::Duration;
 
@@ -19,6 +19,11 @@ fn main() {
 
     if cli.check_hidden {
         run_check_hidden();
+        return;
+    }
+
+    if cli.check_persistence {
+        run_check_persistence();
         return;
     }
 
@@ -140,6 +145,68 @@ fn run_check_hidden() {
              check can and cannot catch."
         );
     }
+}
+
+fn run_check_persistence() {
+    println!("Cross-referencing currently-suspicious processes against autostart mechanisms...\n");
+
+    // One real two-sample snapshot so the suspicious-process heuristics
+    // (including the sustained-high-cpu signal, which needs a delta)
+    // have something real to evaluate -- same as --oneshot.
+    let snapshot = oneshot::take_snapshot(Duration::from_secs(1));
+    if snapshot.suspicious.is_empty() {
+        println!(
+            "No suspicious processes currently flagged -- nothing to check persistence for \
+             right now. This only audits processes already flagged by the suspicious-process \
+             heuristics; it does not scan every autostart entry on the system against every \
+             possible threat."
+        );
+        return;
+    }
+
+    let home_dir = std::env::var("HOME").ok();
+    let entries = persistence::collect_real_entries(home_dir.as_deref());
+    let results = persistence::audit(&snapshot.suspicious, &entries);
+
+    if results.is_empty() {
+        println!(
+            "Suspicious processes were flagged, but none had a known executable path to search \
+             for (exe path requires ptrace permission, generally only available for your own \
+             processes)."
+        );
+        return;
+    }
+
+    for r in &results {
+        println!("{} (pid {}) -- {}", r.comm, r.pid, r.exe_path);
+        if r.has_persistence() {
+            for entry in &r.references {
+                let detail = if entry.kind == persistence::PersistenceKind::ShellRc {
+                    persistence::scan_shell_rc_for_path(&entry.command, &r.exe_path)
+                        .first()
+                        .map(|line| format!(": {}", line.trim()))
+                        .unwrap_or_default()
+                } else {
+                    String::new()
+                };
+                println!(
+                    "  -> wired into autostart via {} ({}){detail}",
+                    entry.kind.label(),
+                    entry.source_file
+                );
+            }
+        } else {
+            println!(
+                "  -> no persistence mechanism found referencing this path (lower priority -- \
+                 if this process is killed, it likely won't come back on its own)"
+            );
+        }
+    }
+    println!(
+        "\nNote: this only checks systemd units, cron, XDG autostart, and shell rc files -- not \
+         every possible Linux autostart mechanism (e.g. init.d scripts, udev rules, or distro-\
+         specific hooks aren't covered). Absence of a result here is not proof of no persistence."
+    );
 }
 
 fn run_oneshot(cli: &Cli) {

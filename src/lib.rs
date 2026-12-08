@@ -13,6 +13,7 @@ pub mod hidden;
 pub mod history;
 pub mod metrics;
 pub mod oneshot;
+pub mod persistence;
 pub mod proc;
 pub mod process;
 pub mod rank;
