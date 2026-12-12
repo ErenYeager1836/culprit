@@ -1,5 +1,9 @@
 # culprit
 
+[![CI](https://github.com/ErenYeager1836/culprit/actions/workflows/ci.yml/badge.svg)](https://github.com/ErenYeager1836/culprit/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+![MSRV 1.89](https://img.shields.io/badge/MSRV-1.89-orange.svg)
+
 A single-binary tool that answers "which process is actually responsible
 for my system being slow right now" -- ranking processes by CPU, disk
 I/O, and memory, calling out blocked (D-state) processes, and flagging
@@ -200,7 +204,7 @@ GTK3 itself does not.
 ```
 git clone https://github.com/ErenYeager1836/culprit.git
 cd culprit
-cargo install --path .
+cargo install --locked --path .   # --locked: use the tested Cargo.lock (needs Rust 1.89+)
 ```
 
 or just build and run the binary directly:
@@ -719,19 +723,42 @@ Documented honestly as non-goals, not silently omitted:
 ```
 cargo fmt --check
 cargo clippy --all-targets -- -D warnings
-cargo test
+cargo test --all-targets
+cargo bench --bench hot_paths   # optional, timed; see docs/BENCHMARKS.md
 ```
 
-The test suite includes synthetic-fixture unit tests for every `/proc`
-parser and heuristic (PID reuse, permission-denied, process-vanished-
-mid-sample, the evasion correlation true-positive/true-negative cases,
-etc.), plus integration tests under `tests/` that spawn real child
-processes (`yes`, `dd`) and verify culprit's actual sampling pipeline
-ranks them correctly -- not mocked, run against the real `/proc` of
-whatever machine/CI runner executes them.
+Building needs Rust 1.89 or newer (the `rust-version` in `Cargo.toml`,
+checked in CI) and, on Linux, the GTK3/X11/Wayland development headers
+listed in `.github/workflows/ci.yml`.
 
-CI (`.github/workflows/ci.yml`) runs `cargo fmt --check`, `cargo clippy
---all-targets -- -D warnings`, and `cargo test` on every push/PR.
+The test suite has four layers:
+
+- **Unit tests** for every `/proc` parser and heuristic, using fixture
+  strings captured from real `/proc` files (PID reuse, permission-denied,
+  process-vanished-mid-sample, the evasion correlation true-positive and
+  true-negative cases, and so on).
+- **Property-based tests** (`tests/properties.rs`, proptest): no parser
+  panics on arbitrary input, `/proc/[pid]/stat` parsing round-trips for
+  any name a process can give itself, a process name cannot inject lines
+  or labels into the Prometheus output, and history records round-trip.
+- **Real-process integration tests** under `tests/` that spawn real child
+  processes (`yes`, `dd`, and a `bash` loop that renames itself to a
+  non-UTF-8 name) and check that culprit's actual sampling pipeline ranks
+  them, against the real `/proc` of whatever machine runs them.
+- **Benchmarks** (`benches/hot_paths.rs`, criterion) for the per-tick
+  work, run once in test mode by `cargo test --all-targets` so they can't
+  silently rot.
+
+CI (`.github/workflows/ci.yml`) runs on every push and PR: `cargo fmt
+--check`, `cargo clippy --all-targets -- -D warnings`, `cargo doc` with
+warnings denied, the full test suite on Linux, a build of every target
+plus the platform-relevant tests on Windows, and a build on the minimum
+supported Rust version.
+
+[DESIGN.md](DESIGN.md) explains the architecture and the tradeoffs behind
+it, including bugs the property tests and benchmarks found.
+[docs/BENCHMARKS.md](docs/BENCHMARKS.md) has measured per-tick costs and
+how to reproduce them.
 
 ## License
 
