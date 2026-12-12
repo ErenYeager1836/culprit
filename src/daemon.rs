@@ -65,10 +65,8 @@ pub fn run(config: &DaemonConfig, mut should_stop: impl FnMut() -> bool) {
         // before AND already suspicious-looking" combo signal.
         let tcp_sockets = crate::process::read_tcp_sockets();
         let home_dir = std::env::var("HOME").ok();
-        let findings: Vec<_> = metrics
-            .iter()
-            .filter_map(|m| suspicious::evaluate(m, &tcp_sockets, home_dir.as_deref()))
-            .collect();
+        let findings: Vec<_> =
+            suspicious::evaluate_all(&metrics, &tcp_sockets, home_dir.as_deref());
         let suspicion_by_pid: HashMap<i32, u32> =
             findings.iter().map(|f| (f.pid, f.score)).collect();
 
