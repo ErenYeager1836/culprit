@@ -60,10 +60,10 @@ pub fn list_pids() -> Vec<i32> {
 /// (i.e. `/proc/[pid]/stat` itself is gone) -- every other sub-file is
 /// read best-effort.
 pub fn read_process(pid: i32) -> Option<RawProcess> {
-    let stat_contents = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let stat_contents = crate::proc::read_lossy(format!("/proc/{pid}/stat")).ok()?;
     let s = stat::parse_stat(&stat_contents).ok()?;
 
-    let cmdline = fs::read_to_string(format!("/proc/{pid}/cmdline"))
+    let cmdline = crate::proc::read_lossy(format!("/proc/{pid}/cmdline"))
         .map(|raw| {
             raw.split('\0')
                 .filter(|p| !p.is_empty())
@@ -76,11 +76,11 @@ pub fn read_process(pid: i32) -> Option<RawProcess> {
         .ok()
         .map(|p| p.to_string_lossy().into_owned());
 
-    let vm_rss_kb = fs::read_to_string(format!("/proc/{pid}/status"))
+    let vm_rss_kb = crate::proc::read_lossy(format!("/proc/{pid}/status"))
         .ok()
         .and_then(|c| status::parse_vm_rss_kb(&c));
 
-    let (read_bytes, write_bytes) = fs::read_to_string(format!("/proc/{pid}/io"))
+    let (read_bytes, write_bytes) = crate::proc::read_lossy(format!("/proc/{pid}/io"))
         .ok()
         .map(|c| {
             let parsed = io::parse_io(&c);
@@ -112,7 +112,7 @@ pub fn read_process(pid: i32) -> Option<RawProcess> {
 pub fn read_tcp_sockets() -> Vec<TcpSocket> {
     let mut out = Vec::new();
     for path in ["/proc/net/tcp", "/proc/net/tcp6"] {
-        if let Ok(contents) = fs::read_to_string(path) {
+        if let Ok(contents) = crate::proc::read_lossy(path) {
             out.extend(net::parse_tcp_table(&contents));
         }
     }

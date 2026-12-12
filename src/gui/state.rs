@@ -226,10 +226,7 @@ impl AppState {
         self.suspicious = if self.capabilities.has_suspicious_heuristics {
             let tcp_sockets = crate::process::read_tcp_sockets();
             let home_dir = std::env::var("HOME").ok();
-            self.metrics
-                .iter()
-                .filter_map(|m| suspicious::evaluate(m, &tcp_sockets, home_dir.as_deref()))
-                .collect()
+            suspicious::evaluate_all(&self.metrics, &tcp_sockets, home_dir.as_deref())
         } else {
             Vec::new()
         };

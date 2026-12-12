@@ -15,6 +15,7 @@
 use crate::metrics::ProcessMetrics;
 use crate::proc::exe;
 use crate::proc::net::{TcpSocket, TCP_STATE_ESTABLISHED};
+use std::collections::HashMap;
 use std::time::Duration;
 
 /// How long CPU usage has to stay continuously at/above the sampler's
@@ -92,13 +93,43 @@ fn level_for_score(score: u32) -> Option<SuspicionLevel> {
     }
 }
 
-fn mining_port_hit(socket_inodes: &[u64], tcp_sockets: &[TcpSocket]) -> Option<u16> {
-    tcp_sockets
-        .iter()
-        .filter(|s| s.state == TCP_STATE_ESTABLISHED)
-        .filter(|s| socket_inodes.contains(&s.inode))
-        .find(|s| MINING_STRATUM_PORTS.contains(&s.remote_port))
-        .map(|s| s.remote_port)
+/// Established TCP sockets whose remote port is a mining-typical one,
+/// keyed by socket inode.
+///
+/// Built once per sampling tick from the system-wide socket table. The
+/// previous approach scanned the whole table once per process, which is
+/// O(processes x sockets) per tick: about 63 ms at 5,000 processes and
+/// 10,000 sockets on the benchmark machine (see `docs/BENCHMARKS.md`).
+/// With the index each process costs O(its own socket count).
+#[derive(Debug, Default, Clone)]
+pub struct MiningSocketIndex {
+    /// inode -> (position in the original table, remote port). The position
+    /// keeps the result identical to the old linear scan, which reported
+    /// the first matching socket in table order.
+    by_inode: HashMap<u64, (usize, u16)>,
+}
+
+impl MiningSocketIndex {
+    pub fn build(tcp_sockets: &[TcpSocket]) -> Self {
+        let mut by_inode = HashMap::new();
+        for (pos, s) in tcp_sockets.iter().enumerate() {
+            if s.state == TCP_STATE_ESTABLISHED && MINING_STRATUM_PORTS.contains(&s.remote_port) {
+                by_inode.entry(s.inode).or_insert((pos, s.remote_port));
+            }
+        }
+        MiningSocketIndex { by_inode }
+    }
+
+    fn hit(&self, socket_inodes: &[u64]) -> Option<u16> {
+        if self.by_inode.is_empty() {
+            return None;
+        }
+        socket_inodes
+            .iter()
+            .filter_map(|inode| self.by_inode.get(inode))
+            .min_by_key(|(pos, _)| *pos)
+            .map(|(_, port)| *port)
+    }
 }
 
 fn matches_known_miner_name(name: &str) -> bool {
@@ -109,9 +140,37 @@ fn matches_known_miner_name(name: &str) -> bool {
 /// Evaluate one process's signals and, if anything fired at all, produce a
 /// scored finding. Returns `None` for a process with no signals -- callers
 /// should only ever see processes worth showing.
+///
+/// This builds a [`MiningSocketIndex`] from `tcp_sockets` on every call. To
+/// evaluate every process in a tick, use [`evaluate_all`], which builds it
+/// once.
 pub fn evaluate(
     metrics: &ProcessMetrics,
     tcp_sockets: &[TcpSocket],
+    home_dir: Option<&str>,
+) -> Option<SuspicionFinding> {
+    evaluate_indexed(metrics, &MiningSocketIndex::build(tcp_sockets), home_dir)
+}
+
+/// Evaluate every process in one tick, returning only those with a
+/// finding, in input order. Equivalent to calling [`evaluate`] on each,
+/// but linear in processes + sockets instead of their product.
+pub fn evaluate_all(
+    metrics: &[ProcessMetrics],
+    tcp_sockets: &[TcpSocket],
+    home_dir: Option<&str>,
+) -> Vec<SuspicionFinding> {
+    let index = MiningSocketIndex::build(tcp_sockets);
+    metrics
+        .iter()
+        .filter_map(|m| evaluate_indexed(m, &index, home_dir))
+        .collect()
+}
+
+/// [`evaluate`] against a prebuilt socket index.
+pub fn evaluate_indexed(
+    metrics: &ProcessMetrics,
+    mining_sockets: &MiningSocketIndex,
     home_dir: Option<&str>,
 ) -> Option<SuspicionFinding> {
     let mut signals = Vec::new();
@@ -169,7 +228,7 @@ pub fn evaluate(
         score += 2;
     }
 
-    let mining_port = mining_port_hit(&metrics.socket_inodes, tcp_sockets);
+    let mining_port = mining_sockets.hit(&metrics.socket_inodes);
     if let Some(port) = mining_port {
         signals.push(SuspicionSignal::MiningPortConnection(port));
         score += 2;

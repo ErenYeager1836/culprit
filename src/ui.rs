@@ -57,10 +57,8 @@ fn event_loop(
         let metrics = sampler.tick();
         let tcp_sockets = crate::process::read_tcp_sockets();
         let home_dir = std::env::var("HOME").ok();
-        let suspicious: Vec<SuspicionFinding> = metrics
-            .iter()
-            .filter_map(|m| suspicious::evaluate(m, &tcp_sockets, home_dir.as_deref()))
-            .collect();
+        let suspicious: Vec<SuspicionFinding> =
+            suspicious::evaluate_all(&metrics, &tcp_sockets, home_dir.as_deref());
 
         let mut claimed: HashSet<u64> = HashSet::new();
         let mut permission_gaps = 0usize;
