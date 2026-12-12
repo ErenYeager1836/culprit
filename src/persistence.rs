@@ -191,7 +191,7 @@ pub fn audit(
 pub fn collect_real_entries(home_dir: Option<&str>) -> Vec<PersistenceEntry> {
     let mut entries = Vec::new();
 
-    let read = |p: &std::path::Path| std::fs::read_to_string(p).ok();
+    let read = |p: &std::path::Path| crate::proc::read_lossy(p).ok();
 
     // systemd user units: ~/.config/systemd/user/*.service (including
     // anything symlinked into a `*.wants`/`*.requires` subdirectory,
@@ -300,11 +300,11 @@ fn collect_systemd_units(
     };
     for entry in read_dir.flatten() {
         let path = entry.path();
-        // Follows symlinks naturally via read_to_string/metadata, which
+        // Follows symlinks naturally via read_lossy/metadata, which
         // covers the `*.wants`/`*.requires` enablement-symlink case
         // without special-casing it.
         if path.extension().is_some_and(|e| e == "service") {
-            if let Ok(contents) = std::fs::read_to_string(&path) {
+            if let Ok(contents) = crate::proc::read_lossy(&path) {
                 for cmd in parse_systemd_exec_start(&contents) {
                     out.push(PersistenceEntry {
                         kind,
@@ -461,5 +461,32 @@ mod tests {
         ];
         let results = audit(&findings, &entries);
         assert_eq!(results[0].references.len(), 2);
+    }
+
+    /// Regression: a unit file containing a single non-UTF-8 byte (e.g. in
+    /// a comment) used to make `read_to_string` fail and silently drop the
+    /// whole file from the audit -- a trivial way to hide a persistence
+    /// mechanism from it.
+    #[test]
+    fn unit_file_with_invalid_utf8_is_still_audited() {
+        let home = std::env::temp_dir().join(format!("culprit-persist-{}", std::process::id()));
+        let unit_dir = home.join(".config/systemd/user");
+        std::fs::create_dir_all(&unit_dir).unwrap();
+        std::fs::write(
+            unit_dir.join("updater.service"),
+            b"[Unit]\n# \xff\xfe\n[Service]\nExecStart=/tmp/.x/kworkerd\n",
+        )
+        .unwrap();
+
+        let entries = collect_real_entries(Some(home.to_str().unwrap()));
+        std::fs::remove_dir_all(&home).unwrap();
+
+        assert!(
+            entries
+                .iter()
+                .any(|e| e.kind == PersistenceKind::SystemdUserUnit
+                    && e.command == "/tmp/.x/kworkerd"),
+            "unit file with a stray non-UTF-8 byte was dropped: {entries:?}"
+        );
     }
 }
