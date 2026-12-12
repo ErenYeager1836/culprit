@@ -5,14 +5,14 @@
 
 use crate::metrics::ProcessMetrics;
 
+// Float rankings use `f64::total_cmp`, not `partial_cmp(..).unwrap()`: the
+// latter panics on NaN, and a panic here takes down the TUI, daemon, or
+// metrics server. Data sources other than the Linux sampler (e.g. the
+// Windows `sysinfo` backend) don't guarantee finite values.
+
 pub fn top_by_cpu(procs: &[ProcessMetrics], n: usize) -> Vec<&ProcessMetrics> {
     let mut v: Vec<&ProcessMetrics> = procs.iter().filter(|p| p.cpu_percent.is_some()).collect();
-    v.sort_by(|a, b| {
-        b.cpu_percent
-            .unwrap()
-            .partial_cmp(&a.cpu_percent.unwrap())
-            .unwrap()
-    });
+    v.sort_by(|a, b| b.cpu_percent.unwrap().total_cmp(&a.cpu_percent.unwrap()));
     v.truncate(n);
     v
 }
@@ -35,12 +35,7 @@ pub fn top_by_io(procs: &[ProcessMetrics], n: usize) -> Vec<&ProcessMetrics> {
         }
     };
     let mut v: Vec<&ProcessMetrics> = procs.iter().filter(|p| total_io(p).is_some()).collect();
-    v.sort_by(|a, b| {
-        total_io(b)
-            .unwrap()
-            .partial_cmp(&total_io(a).unwrap())
-            .unwrap()
-    });
+    v.sort_by(|a, b| total_io(b).unwrap().total_cmp(&total_io(a).unwrap()));
     v.truncate(n);
     v
 }
