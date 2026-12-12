@@ -191,7 +191,7 @@ pub fn tinted_icon_rgba(size: u32, status: TrayStatus) -> Vec<u8> {
         TrayStatus::Critical => Some([211, 47, 47]),
     };
     if let Some([r, g, b]) = tint {
-        for px in rgba.chunks_exact_mut(4) {
+        for px in rgba.as_chunks_mut::<4>().0 {
             if px[3] > 0 {
                 // Only recolor opaque (drawn) pixels, leave the
                 // transparent background alone.
@@ -220,7 +220,12 @@ mod tests {
         let base = crate::icon::generate_icon_rgba(32);
         let tinted = tinted_icon_rgba(32, TrayStatus::Critical);
         assert_eq!(base.len(), tinted.len());
-        for (b, t) in base.chunks_exact(4).zip(tinted.chunks_exact(4)) {
+        for (b, t) in base
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(tinted.as_chunks::<4>().0)
+        {
             if b[3] == 0 {
                 // Transparent pixels must stay transparent and unchanged.
                 assert_eq!(b, t);

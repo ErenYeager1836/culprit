@@ -7,7 +7,6 @@ description = "Which process is actually responsible for your system being slow 
 license = "MIT"
 readme = "README.md"
 repository = "https://github.com/ErenYeager1836/culprit"
-homepage = "https://github.com/ErenYeager1836/culprit"
 keywords = ["linux", "proc", "monitoring", "gui", "tui"]
 categories = ["command-line-utilities", "gui", "os::linux-apis"]
 rust-version = "1.89"

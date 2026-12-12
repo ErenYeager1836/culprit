@@ -126,7 +126,7 @@ mod tests {
     #[test]
     fn some_pixels_are_the_lens_ring_color() {
         let buf = generate_icon_rgba(64);
-        assert!(buf.chunks_exact(4).any(|px| px == LENS_COLOR));
+        assert!(buf.as_chunks::<4>().0.contains(&LENS_COLOR));
     }
 
     #[test]
