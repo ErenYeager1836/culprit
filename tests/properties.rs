@@ -19,6 +19,7 @@ use culprit::metrics::ProcessMetrics;
 use culprit::proc::{io, net, stat, status, sysstat, uptime};
 use culprit::promexport::render_prometheus;
 use culprit::rank;
+use culprit::suspicious;
 use proptest::prelude::*;
 
 // ---------------------------------------------------------------------------
@@ -351,5 +352,73 @@ proptest! {
         expected.sort_unstable_by(|a, b| b.cmp(a));
         expected.truncate(n);
         prop_assert_eq!(top, expected);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Suspicious-process heuristics: indexed evaluation == naive linear scan
+// ---------------------------------------------------------------------------
+
+/// The pre-index implementation of the mining-port check, kept here as the
+/// reference: scan the whole socket table, first match in table order wins.
+fn reference_mining_port(socket_inodes: &[u64], table: &[net::TcpSocket]) -> Option<u16> {
+    table
+        .iter()
+        .filter(|s| s.state == net::TCP_STATE_ESTABLISHED)
+        .filter(|s| socket_inodes.contains(&s.inode))
+        .find(|s| suspicious::MINING_STRATUM_PORTS.contains(&s.remote_port))
+        .map(|s| s.remote_port)
+}
+
+fn port() -> impl Strategy<Value = u16> {
+    prop_oneof![
+        prop::sample::select(suspicious::MINING_STRATUM_PORTS.to_vec()),
+        any::<u16>(),
+    ]
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(500))]
+
+    #[test]
+    fn evaluate_all_matches_per_process_evaluate_and_reference_scan(
+        procs in prop::collection::vec(prop::collection::vec(0u64..40, 0..6), 0..20),
+        table in prop::collection::vec(
+            (0u64..40, port(), prop::sample::select(vec![net::TCP_STATE_ESTABLISHED, net::TCP_STATE_LISTEN, 0x06])),
+            0..60,
+        ),
+    ) {
+        let table: Vec<net::TcpSocket> = table
+            .into_iter()
+            .map(|(inode, remote_port, state)| net::TcpSocket { inode, remote_port, state })
+            .collect();
+        let metrics: Vec<ProcessMetrics> = procs
+            .iter()
+            .enumerate()
+            .map(|(i, inodes)| {
+                let mut m = metrics_with(format!("p{i}"), Some(1.0), None, 'S');
+                m.pid = i as i32 + 1;
+                m.socket_inodes = inodes.clone();
+                m
+            })
+            .collect();
+
+        let all = suspicious::evaluate_all(&metrics, &table, None);
+        let one_by_one: Vec<_> = metrics
+            .iter()
+            .filter_map(|m| suspicious::evaluate(m, &table, None))
+            .collect();
+        prop_assert_eq!(&all, &one_by_one);
+
+        for m in &metrics {
+            let expected = reference_mining_port(&m.socket_inodes, &table);
+            let got = all.iter().find(|f| f.pid == m.pid).and_then(|f| {
+                f.signals.iter().find_map(|s| match s {
+                    suspicious::SuspicionSignal::MiningPortConnection(p) => Some(*p),
+                    _ => None,
+                })
+            });
+            prop_assert_eq!(got, expected, "pid {} inodes {:?}", m.pid, m.socket_inodes);
+        }
     }
 }
