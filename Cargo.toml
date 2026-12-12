@@ -10,7 +10,7 @@ repository = "https://github.com/ErenYeager1836/culprit"
 homepage = "https://github.com/ErenYeager1836/culprit"
 keywords = ["linux", "proc", "monitoring", "gui", "tui"]
 categories = ["command-line-utilities", "gui", "os::linux-apis"]
-rust-version = "1.75"
+rust-version = "1.89"
 
 [[bin]]
 name = "culprit"
