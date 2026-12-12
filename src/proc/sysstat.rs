@@ -9,10 +9,13 @@
 pub fn parse_total_cpu_ticks(proc_stat_contents: &str) -> Option<u64> {
     for line in proc_stat_contents.lines() {
         if let Some(rest) = line.strip_prefix("cpu ") {
+            // Saturating: `Iterator::sum` panics on overflow in debug builds
+            // and wraps in release. Neither is acceptable in a sampler that
+            // runs forever, even if real counters never get near u64::MAX.
             let sum: u64 = rest
                 .split_whitespace()
                 .filter_map(|f| f.parse::<u64>().ok())
-                .sum();
+                .fold(0u64, u64::saturating_add);
             return Some(sum);
         }
     }

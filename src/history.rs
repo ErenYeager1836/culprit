@@ -71,6 +71,14 @@ pub fn serialize_record(r: &HistoryRecord) -> String {
     )
 }
 
+/// `f64::from_str` happily accepts "NaN" and "inf". The daemon never writes
+/// those, so seeing one means the line is corrupt or was edited by hand;
+/// drop it like any other malformed line rather than letting it reach the
+/// sorts and averages in `--report`.
+fn parse_finite(s: &str) -> Option<f64> {
+    s.parse::<f64>().ok().filter(|v| v.is_finite())
+}
+
 pub fn parse_record(line: &str) -> Option<HistoryRecord> {
     let line = line.trim_end_matches(['\n', '\r']);
     let fields: Vec<&str> = line.split('\t').collect();
@@ -83,9 +91,9 @@ pub fn parse_record(line: &str) -> Option<HistoryRecord> {
         starttime: fields[2].parse().ok()?,
         comm: fields[3].to_string(),
         exe_path: fields[4].to_string(),
-        cpu_percent: fields[5].parse().ok()?,
-        read_bytes_per_sec: fields[6].parse().ok()?,
-        write_bytes_per_sec: fields[7].parse().ok()?,
+        cpu_percent: parse_finite(fields[5])?,
+        read_bytes_per_sec: parse_finite(fields[6])?,
+        write_bytes_per_sec: parse_finite(fields[7])?,
         suspicion_score: fields[8].parse().ok()?,
         monitor_present: fields[9] == "1",
     })

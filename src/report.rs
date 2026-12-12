@@ -135,7 +135,7 @@ pub fn build_report(records: &[HistoryRecord], top_n: usize) -> Option<TrendRepo
             approx_total_io_bytes: a.io_rate_sum * avg_sample_interval_secs,
         })
         .collect();
-    top_avg_cpu.sort_by(|a, b| b.avg_cpu_percent.partial_cmp(&a.avg_cpu_percent).unwrap());
+    top_avg_cpu.sort_by(|a, b| b.avg_cpu_percent.total_cmp(&a.avg_cpu_percent));
     top_avg_cpu.truncate(top_n);
 
     let mut top_total_io: Vec<CommSummary> = by_comm
@@ -146,11 +146,7 @@ pub fn build_report(records: &[HistoryRecord], top_n: usize) -> Option<TrendRepo
             approx_total_io_bytes: a.io_rate_sum * avg_sample_interval_secs,
         })
         .collect();
-    top_total_io.sort_by(|a, b| {
-        b.approx_total_io_bytes
-            .partial_cmp(&a.approx_total_io_bytes)
-            .unwrap()
-    });
+    top_total_io.sort_by(|a, b| b.approx_total_io_bytes.total_cmp(&a.approx_total_io_bytes));
     top_total_io.truncate(top_n);
 
     struct SuspAccum {
