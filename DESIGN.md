@@ -183,9 +183,14 @@ exactly the reason `culprit-fleet` exists as a separate project rather
 than as a `culprit --remote` flag bolted onto this one — per its own
 repository description, it's a Raft-backed HA control plane aggregating
 `culprit` agents across a fleet, with a live dashboard and Prometheus
-metrics. This document hasn't independently verified `culprit-fleet`'s
-current implementation state, so no claim here goes further than citing
-that it exists and what its stated purpose is — but the architectural
+metrics. `culprit-fleet`'s agent (`agent/Cargo.toml`) depends on this crate
+straight from the `main` branch on GitHub and calls the library directly:
+`process_source::make_default_process_source`,
+`process::read_tcp_sockets`, `suspicious::evaluate`,
+`persistence::collect_real_entries`/`audit`, and `rank::top_by_*`. That
+makes those functions a public API with a real downstream consumer, which
+is why the performance fix described below added `evaluate_all` alongside
+`evaluate` instead of changing `evaluate`'s signature. The architectural
 boundary itself was the right one to draw: single-machine procfs polling
 with local heuristics is a fundamentally different problem from
 fleet-wide aggregation and correlation, and trying to grow this codebase
@@ -221,6 +226,100 @@ needs to exist and run *before* claiming the feature works — which,
 to the project's credit, is exactly the order these two commits landed in
 (the CI job first, catching the real bug immediately, not the other way
 around).
+
+The same lesson applied to the toolchain. `Cargo.toml` declared
+`rust-version = "1.75"`, but the committed lockfile's dependencies need
+1.89 (several no longer build on anything older, and `cargo` 1.75 cannot
+even parse some of their manifests). Nothing checked the claim, so it
+drifted as soon as dependencies were updated. It is now 1.89 and a CI job
+builds with exactly that toolchain, so the number cannot drift silently
+again.
+
+## Robustness against the processes being inspected
+
+Everything `culprit` reads is partly controlled by the thing it is
+watching. A process picks its own `comm` (up to 15 bytes, almost any
+bytes) and command line, and the history log and persistence files are
+ordinary user-writable files. A monitoring tool has two obligations here
+that a generic system utility does not: it must not crash on hostile
+input (a crash blinds it), and it must not quietly skip anything it cannot
+parse (skipping is exactly what an evader wants).
+
+Writing property-based tests for this found four real defects:
+
+- **Non-UTF-8 process names made a process invisible.** The kernel does
+  not require `comm` to be UTF-8. `read_process` read `/proc/[pid]/stat`
+  with `fs::read_to_string`, which fails on invalid UTF-8, and treated the
+  failure as "process exited". One `printf '\xff' > /proc/self/comm`
+  removed a process from ranking, the suspicious-process heuristics,
+  history, the GUI and Prometheus. The persistence audit had the same
+  flaw: one stray byte in a unit file, crontab or rc file dropped the whole
+  file. All of these reads now go through `proc::read_lossy`, which
+  replaces invalid bytes with U+FFFD. `tests/non_utf8_process_names.rs`
+  spawns a real child that renames itself this way and busy-loops, and
+  checks that it is still ranked in the top 5 by CPU.
+- **NaN panicked the ranking and report sorts**, which used
+  `partial_cmp(..).unwrap()`. They now use `f64::total_cmp`.
+- **The history parser accepted `NaN` and `inf`**, because
+  `f64::from_str` does. The daemon never writes those, so such a line is
+  now dropped as corrupt.
+- **Summing `/proc/stat` counters could overflow** and panic in debug
+  builds. The sum now saturates.
+
+The general rule the codebase now follows: read with `read_lossy`, never
+`read_to_string`, for anything a process or user can write; compare floats
+with `total_cmp`; and treat "could not parse" as "show it degraded", not
+"skip it", wherever skipping would hide the subject.
+
+## Testing strategy
+
+Four layers, each catching something the others cannot:
+
+1. **Unit tests next to each module** (about 150) run the parsers and
+   heuristics against fixture strings captured from real `/proc` files,
+   including the edge cases that are easy to get wrong: PID reuse between
+   samples, permission-denied `io` files, processes exiting mid-sample,
+   and both sides of the evasion correlation.
+2. **Property-based tests** (`tests/properties.rs`, proptest) generate
+   500 to 2,000 inputs per property. They check that no parser panics on
+   arbitrary text, that `/proc/[pid]/stat` parsing round-trips for any
+   name the kernel would accept, that a process name cannot inject a line,
+   label or value into the Prometheus output, that history records
+   round-trip, and that the indexed heuristic pass matches a naive
+   reference implementation.
+3. **Real-process integration tests** (`tests/integration_*.rs`,
+   `tests/non_utf8_process_names.rs`) spawn real children (`yes`, `dd`, a
+   renamed `bash` loop) and check that the real sampling pipeline over the
+   real `/proc` ranks them. Sampling windows are seconds long, not
+   milliseconds, to keep them reliable on loaded CI runners.
+4. **CI on two operating systems plus the declared MSRV.** Linux runs
+   fmt, clippy with `-D warnings`, rustdoc with `-D warnings`, and the full
+   suite. Windows builds every target and runs the tests that mean
+   something there. A separate job builds with the `rust-version` from
+   `Cargo.toml` against the committed lockfile.
+
+What is not tested automatically: the GUI is only exercised headlessly
+(`egui::Context::run` with no window), and the daemon's long-running
+behaviour (retention pruning over days, alert de-duplication across
+restarts) is covered by unit tests of its pieces, not by a soak test.
+
+## Performance
+
+`benches/hot_paths.rs` (criterion) covers the per-tick work: the `/proc`
+parsers, ranking, the suspicious-process pass, Prometheus rendering, and
+one real `Sampler::tick`. Results and method are in
+[`docs/BENCHMARKS.md`](docs/BENCHMARKS.md).
+
+On the benchmark VM a full tick over about 90 real processes takes
+2.4 ms, which is about 26 µs per process, almost all of it filesystem
+reads (four `/proc` files, the `exe` symlink, and an `fd` directory listing per process). Parsing is
+about 1 µs of that.
+
+The benchmarks found one scaling bug. The mining-port heuristic scanned the
+whole `/proc/net/tcp` table once per process, so the heuristic pass was
+O(processes × sockets): 63 ms per tick at 5,000 processes and 10,000
+sockets. Indexing the table by inode once per tick brought that to 2.1 ms
+(31x), and the gap widens with machine size.
 
 ## Failure modes
 
