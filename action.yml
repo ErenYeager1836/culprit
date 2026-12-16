@@ -1,0 +1,98 @@
+name: culprit Runner Process Audit
+description: "Spot cryptominers, masquerading and deleted-binary processes on a runner, and what hogs CPU, disk and memory."
+author: ErenYeager1836
+branding:
+  icon: activity
+  color: orange
+
+inputs:
+  version:
+    description: culprit release to download, for example v0.1.0
+    default: v0.1.0
+  sha256:
+    description: Expected SHA-256 of the Linux release archive; empty uses the built-in pin for the default version and the published checksum file for others
+    default: ""
+  fail-on:
+    description: Fail the job when a suspicious process is at or above this level (low, medium, high, none)
+    default: high
+  top:
+    description: Entries to show per ranked section
+    default: "5"
+
+outputs:
+  report-file:
+    description: Path of the JSON report
+    value: ${{ steps.run.outputs.report-file }}
+  suspicious-count:
+    description: Number of suspicious processes found at any level
+    value: ${{ steps.run.outputs.count }}
+  highest-level:
+    description: Highest suspicion level found (none, low, medium or high)
+    value: ${{ steps.run.outputs.highest }}
+
+runs:
+  using: composite
+  steps:
+    - name: Install the GTK3 runtime if the runner lacks it
+      shell: bash
+      run: |
+        if ! ldconfig -p | grep -q 'libgtk-3.so.0'; then
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libgtk-3-0
+        fi
+    - name: Download and verify culprit
+      shell: bash
+      env:
+        CU_VERSION: ${{ inputs.version }}
+        CU_SHA: ${{ inputs.sha256 }}
+      run: |
+        set -euo pipefail
+        if ! [[ "$CU_VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+          echo "::error::version must look like v0.1.0, got '$CU_VERSION'"; exit 1
+        fi
+        asset="culprit-linux-x86_64.tar.gz"
+        base="https://github.com/ErenYeager1836/culprit/releases/download/$CU_VERSION"
+        cd "$RUNNER_TEMP"
+        curl -fsSL --retry 3 -o "$asset" "$base/$asset"
+        curl -fsSL --retry 3 -o "$asset.sha256" "$base/$asset.sha256"
+        actual=$(sha256sum "$asset" | cut -d' ' -f1)
+        published=$(cut -d' ' -f1 "$asset.sha256")
+        expected="$CU_SHA"
+        if [ -z "$expected" ] && [ "$CU_VERSION" = "v0.1.0" ]; then
+          expected="73d570813c1fe4e9243f6fa74f46c82f03f3caf23fa8461f8ebf0782f18584cf"
+        fi
+        expected="${expected:-$published}"
+        if [ "$actual" != "$expected" ] || [ "$actual" != "$published" ]; then
+          echo "::error::checksum mismatch for $asset ($CU_VERSION): got $actual, expected $expected, published $published"
+          exit 1
+        fi
+        tar xzf "$asset"
+        echo "$RUNNER_TEMP/culprit-linux-x86_64" >> "$GITHUB_PATH"
+        echo "verified $asset sha256 $actual"
+    - name: Audit processes
+      id: run
+      shell: bash
+      env:
+        CU_TOP: ${{ inputs.top }}
+        CU_FAIL: ${{ inputs.fail-on }}
+      run: |
+        set -uo pipefail
+        report="$RUNNER_TEMP/culprit-report.json"
+        culprit --oneshot --top "$CU_TOP"
+        culprit --oneshot --json --top "$CU_TOP" > "$report"
+        echo "report-file=$report" >> "$GITHUB_OUTPUT"
+        python3 - "$report" "$CU_FAIL" <<'PY'
+        import json, os, sys
+        report, fail_on = sys.argv[1], sys.argv[2].lower()
+        order = {"low": 1, "medium": 2, "high": 3}
+        found = [str(f.get("level", "")).lower() for f in json.load(open(report)).get("suspicious", [])]
+        top = max((order.get(l, 0) for l in found), default=0)
+        name = {0: "none", 1: "low", 2: "medium", 3: "high"}[top]
+        with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+            out.write(f"count={len(found)}\nhighest={name}\n")
+        threshold = order.get(fail_on)
+        if threshold and top >= threshold:
+            print(f"::error::culprit found a {name}-level suspicious process (fail-on: {fail_on})")
+            sys.exit(1)
+        print(f"{len(found)} suspicious process(es); highest level: {name}")
+        PY

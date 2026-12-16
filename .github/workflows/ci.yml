@@ -139,3 +139,43 @@ jobs:
       # here too.
       - name: Run property-based tests
         run: cargo test --test properties
+
+  action-selftest:
+    name: GitHub Action works end to end
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Audit the runner with the action
+        id: audit
+        uses: ./
+        with:
+          fail-on: none
+      - name: Check the report
+        env:
+          REPORT: ${{ steps.audit.outputs.report-file }}
+          COUNT: ${{ steps.audit.outputs.suspicious-count }}
+        run: |
+          python3 -c "import json,os; d=json.load(open(os.environ['REPORT'])); assert 'top_cpu' in d and 'suspicious' in d, list(d)"
+          echo "suspicious processes on a fresh runner: $COUNT"
+      - name: A version that is not vX.Y.Z must be refused
+        id: badversion
+        uses: ./
+        continue-on-error: true
+        with:
+          version: latest
+      - name: A wrong checksum must be refused
+        id: badsum
+        uses: ./
+        continue-on-error: true
+        with:
+          sha256: "0000000000000000000000000000000000000000000000000000000000000000"
+      - name: Check both were refused
+        env:
+          A: ${{ steps.badversion.outcome }}
+          B: ${{ steps.badsum.outcome }}
+        run: |
+          test "$A" = "failure"
+          test "$B" = "failure"
+

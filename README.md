@@ -407,6 +407,36 @@ window/GPU/eframe/winit involved -- for one full frame across every tab.
 See `src/gui/mod.rs`'s `draw_ui_runs_one_full_frame_for_every_tab_without_panicking`
 test.
 
+## GitHub Action
+
+Check a CI runner for the signs of a compromised build: cryptominers, processes running from a deleted
+binary, names that masquerade as system processes, and the usual resource hogs. Linux runners only.
+
+```yaml
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: make build          # your build and test steps
+      - uses: ErenYeager1836/culprit@action-v1
+        with:
+          fail-on: high          # low, medium, high or none
+```
+
+The action downloads the prebuilt `culprit` release, **verifies its SHA-256** (pinned for the default
+version, and cross-checked against the published checksum file), then takes one snapshot.
+
+| Input | Default | Purpose |
+|---|---|---|
+| `version` | `v0.1.0` | Release to download; must look like `vX.Y.Z` |
+| `sha256` | | Expected archive checksum; empty uses the pin for the default version |
+| `fail-on` | `high` | Fail the job at or above this suspicion level (`none` never fails) |
+| `top` | `5` | Entries per ranked section |
+
+Outputs: `report-file` (JSON), `suspicious-count` and `highest-level`. A heuristic tool is not an EDR:
+a clean result does not prove a runner is clean.
+
 ## Windows support
 
 **Core CPU/memory/disk-IO ranking works on Windows, via the GUI, using
